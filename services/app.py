@@ -107,9 +107,7 @@ async def health_ready():
 # can reference assets as `/shared/...`, `/home/...`, and `/driver-app/...`.
 app.mount("/shared", StaticFiles(directory=FRONTEND_DIR / "shared"), name="shared")
 app.mount("/home", StaticFiles(directory=FRONTEND_DIR / "home"), name="home")
-app.mount("/login/css", StaticFiles(directory=FRONTEND_DIR / "login" / "css"), name="login-css")
 app.mount("/login/js", StaticFiles(directory=FRONTEND_DIR / "login" / "js"), name="login-js")
-app.mount("/register/css", StaticFiles(directory=FRONTEND_DIR / "register" / "css"), name="register-css")
 app.mount("/register/js", StaticFiles(directory=FRONTEND_DIR / "register" / "js"), name="register-js")
 app.mount("/reset-password/js", StaticFiles(directory=FRONTEND_DIR / "reset-password" / "js"), name="reset-password-js")
 app.mount("/track/css", StaticFiles(directory=FRONTEND_DIR / "track" / "css"), name="track-css")
