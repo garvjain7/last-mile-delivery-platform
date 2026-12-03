@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111d30">
+  <title>Last Mile Delivery | Routing &amp; Optimization</title>
+  <link rel="preconnect" href="https://unpkg.com">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+  <link rel="stylesheet" href="/dashboard/styles.css">
+  <script>window.ROUTING_API_BASE_URL = window.ROUTING_API_BASE_URL || window.location.origin;</script>
+  <script defer src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+  <script defer src="/dashboard/app.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar">
+      <a class="brand" href="#overview">
+        <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 17.5 9.5 12l3.2 3.2L20 8M14.5 8H20v5.5"/></svg></span>
+        <span><strong>Last Mile Delivery</strong><small>LAST MILE OPERATIONS</small></span>
+      </a>
+      <div class="nav-caption">WORKSPACE</div>
+      <nav class="primary-nav" aria-label="Main navigation">
+        <a class="nav-link active" href="#overview"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="5" rx="1"/><rect x="13" y="10" width="8" height="11" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/></svg>Overview</a>
+        <a class="nav-link" href="#optimization"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3"/><path d="M12 3.5v3M20.5 12h-3M12 20.5v-3M3.5 12h3"/></svg>Optimization</a>
+        <a class="nav-link" href="#comparison"><svg viewBox="0 0 24 24"><path d="M4 19V5M4 19h17"/><rect x="7" y="12" width="3" height="5"/><rect x="13" y="8" width="3" height="9"/><rect x="19" y="4" width="3" height="13"/></svg>Algorithm comparison</a>
+        <a class="nav-link" href="#assignments"><svg viewBox="0 0 24 24"><path d="M3 7.5h11v10H3zM14 11h4l3 3v3h-7z"/><circle cx="7.5" cy="18" r="1.8"/><circle cx="17.5" cy="18" r="1.8"/></svg>Vehicle assignments</a>
+        <a class="nav-link" href="#map-section"><svg viewBox="0 0 24 24"><path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15M15 6v15"/><circle cx="12" cy="10" r="2"/></svg>Route map</a>
+        <a class="nav-link" href="#sequence"><svg viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13"/><circle cx="3.5" cy="6" r="1"/><circle cx="3.5" cy="12" r="1"/><circle cx="3.5" cy="18" r="1"/></svg>Delivery sequence</a>
+      </nav>
+      <div class="sidebar-bottom">
+        <div class="preview-note"><span class="info-mark">i</span><div><strong>Preview mode</strong><p>Routes are evaluated without changing live orders or assignments.</p></div></div>
+        <div class="profile"><span class="avatar">RO</span><div><strong>Routing workspace</strong><small>Operations</small></div><span class="profile-menu">•••</span></div>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <header class="topbar">
+        <button class="mobile-menu" id="mobile-menu" type="button" aria-label="Toggle navigation" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+        <div class="breadcrumbs"><span>Operations</span><i>/</i><strong>Routing &amp; optimization</strong></div>
+        <div class="topbar-right"><span class="environment-tag"><i></i> PREVIEW ENVIRONMENT</span><span class="help-mark" title="Routing preview dashboard">?</span></div>
+      </header>
+
+      <div class="page-content">
+        <section class="page-heading" id="overview">
+          <div><div class="eyebrow"><i></i> ROUTE PLANNING</div><h1>Routing &amp; optimization</h1><p>Plan, compare, and preview efficient delivery routes for your fleet.</p></div>
+          <a class="text-link" href="#optimization">＋ Configure preview</a>
+        </section>
+
+        <div class="inline-error" id="dashboard-error" role="alert" hidden></div>
+        <section class="kpi-grid dashboard-kpis" aria-label="Live database summary" aria-live="polite">
+          <article class="kpi-card"><div class="kpi-top"><span>Warehouses</span><i class="kpi-icon blue">⌂</i></div><strong id="summary-warehouses">Loading…</strong><small>Total registered warehouses</small></article>
+          <article class="kpi-card"><div class="kpi-top"><span>Pending orders</span><i class="kpi-icon amber">▤</i></div><strong id="summary-pending">Loading…</strong><small>Across all warehouses</small></article>
+          <article class="kpi-card"><div class="kpi-top"><span>Orders with coordinates</span><i class="kpi-icon teal">⌖</i></div><strong id="summary-coordinates">Loading…</strong><small>Pending orders with valid delivery points</small></article>
+          <article class="kpi-card"><div class="kpi-top"><span>Active vehicles</span><i class="kpi-icon violet">▰</i></div><strong id="summary-vehicles">Loading…</strong><small>Marked active in the database</small></article>
+          <article class="kpi-card"><div class="kpi-top"><span>Drivers</span><i class="kpi-icon blue">♙</i></div><strong id="summary-drivers">Loading…</strong><small>Total registered drivers</small></article>
+          <article class="kpi-card"><div class="kpi-top"><span>Available drivers</span><i class="kpi-icon green">✓</i></div><strong id="summary-available-drivers">Loading…</strong><small>Current available status</small></article>
+        </section>
+
+        <section class="panel warehouse-directory-panel">
+          <div class="panel-heading compact"><div><div class="section-kicker">WAREHOUSE NETWORK</div><h2>Warehouse locations</h2><p>Locations and operational status from the database.</p></div></div>
+          <div class="warehouse-directory" id="warehouse-directory" aria-live="polite"><div class="inventory-message">Loading warehouses…</div></div>
+        </section>
+
+        <section class="panel data-panel inventory-panel" id="inventory">
+          <div class="panel-heading compact"><div><div class="section-kicker">LIVE DATABASE INVENTORY</div><h2 id="inventory-title">Select a warehouse</h2><p id="inventory-subtitle">Orders and eligible fleet are read directly from the database.</p></div><span class="subtle-chip" id="inventory-status">Loading</span></div>
+          <div class="inventory-tabs" role="tablist" aria-label="Warehouse inventory">
+            <button class="inventory-tab active" type="button" role="tab" aria-selected="true" data-tab="orders">Pending orders <span id="order-count">—</span></button>
+            <button class="inventory-tab" type="button" role="tab" aria-selected="false" data-tab="drivers">Eligible drivers <span id="driver-count">—</span></button>
+            <button class="inventory-tab" type="button" role="tab" aria-selected="false" data-tab="vehicles">Eligible vehicles <span id="vehicle-count">—</span></button>
+          </div>
+          <div class="table-wrap inventory-table" id="orders-table">
+            <table><thead><tr><th>Order ID</th><th>Recipient</th><th>Delivery address</th><th>Coordinates</th><th>Weight</th><th>Volume</th><th>Delivery window</th></tr></thead><tbody id="orders-body"><tr><td class="empty-cell" colspan="7">Loading pending orders…</td></tr></tbody></table>
+          </div>
+          <div class="table-wrap inventory-table" id="drivers-table" hidden>
+            <table><thead><tr><th>Driver ID</th><th>Status</th><th>Vehicle</th><th>Type</th><th>Shift</th><th>Capacity</th></tr></thead><tbody id="drivers-body"><tr><td class="empty-cell" colspan="6">Select a warehouse to load eligible drivers.</td></tr></tbody></table>
+          </div>
+          <div class="table-wrap inventory-table" id="vehicles-table" hidden>
+            <table><thead><tr><th>Vehicle ID</th><th>Registration</th><th>Type</th><th>Driver(s)</th><th>Weight capacity</th><th>Volume capacity</th></tr></thead><tbody id="vehicles-body"><tr><td class="empty-cell" colspan="6">Select a warehouse to load eligible vehicles.</td></tr></tbody></table>
+          </div>
+          <div class="inventory-footer"><span id="orders-pagination">—</span><button class="secondary-button" id="load-more-orders" type="button" hidden>Load more orders</button></div>
+          <div class="inventory-message" id="inventory-error" role="status" aria-live="polite" hidden></div>
+        </section>
+
+        <section class="status-banner" id="status-banner" data-state="idle" role="status" aria-live="polite">
+          <i class="status-indicator"></i><div class="status-copy"><strong id="status-title">Ready to plan</strong><span id="status-message">Live database information is available above. Run a preview when ready.</span></div><span class="status-badge" id="status-badge">IDLE</span>
+        </section>
+
+        <section class="kpi-grid optimization-kpis" aria-label="Optimization preview results">
+          <article class="kpi-card"><div class="kpi-top"><span>Orders considered</span><i class="kpi-icon blue">▤</i></div><strong class="is-empty" id="kpi-orders">Not calculated yet</strong><small>Pending orders selected for this preview</small></article>
+          <article class="kpi-card"><div class="kpi-top"><span>Jobs prepared</span><i class="kpi-icon blue">▤</i></div><strong class="is-empty" id="kpi-prepared">Not calculated yet</strong><small>Orders valid for route optimization</small></article>
+          <article class="kpi-card"><div class="kpi-top"><span>Orders rejected</span><i class="kpi-icon amber">!</i></div><strong class="is-empty" id="kpi-rejected">Not calculated yet</strong><small>Orders excluded during preparation</small></article>
+          <article class="kpi-card"><div class="kpi-top"><span>Available vehicles</span><i class="kpi-icon violet">▰</i></div><strong class="is-empty" id="kpi-available">Not calculated yet</strong><small>Eligible at the selected warehouse</small></article>
+          <article class="kpi-card"><div class="kpi-top"><span>Vehicles assigned</span><i class="kpi-icon teal">✓</i></div><strong class="is-empty" id="kpi-assigned">Not calculated yet</strong><small>Vehicles with preview assignments</small></article>
+          <article class="kpi-card"><div class="kpi-top"><span>Optimized distance</span><i class="kpi-icon blue">↝</i></div><strong class="is-empty" id="kpi-distance">Not calculated yet</strong><small>OR-Tools + GLS total route distance</small></article>
+          <article class="kpi-card"><div class="kpi-top"><span>Estimated drive time</span><i class="kpi-icon amber">◷</i></div><strong class="is-empty" id="kpi-duration">Not calculated yet</strong><small>Combined estimated driving time</small></article>
+          <article class="kpi-card"><div class="kpi-top"><span>Optimization runtime</span><i class="kpi-icon violet">◴</i></div><strong class="is-empty" id="kpi-runtime">Not calculated yet</strong><small>OR-Tools + GLS solver runtime</small></article>
+          <article class="kpi-card highlighted"><div class="kpi-top"><span>Distance improvement</span><i class="kpi-icon green">↗</i></div><strong class="is-empty" id="kpi-improvement">Not calculated yet</strong><small>Compared with the initial route</small></article>
+        </section>
+
+        <section class="panel warehouse-plan-summary" id="warehouse-plan-summary" hidden>
+          <div class="panel-heading compact">
+            <div><div class="section-kicker">COMPLETE WAREHOUSE PLAN</div><h2>Selected warehouse order accounting</h2>
+              <p>Every pending order at the selected active warehouse is included in this preview.</p></div>
+            <span class="readonly-label">▣ &nbsp;No live changes</span>
+          </div>
+          <div class="warehouse-plan-counts" aria-label="Warehouse plan order counts">
+            <article class="kpi-card"><div class="kpi-top"><span>Pending orders</span></div><strong id="warehouse-plan-pending">—</strong></article>
+            <article class="kpi-card"><div class="kpi-top"><span>Prepared orders</span></div><strong id="warehouse-plan-prepared">—</strong></article>
+            <article class="kpi-card"><div class="kpi-top"><span>Assigned to trips</span></div><strong id="warehouse-plan-assigned">—</strong></article>
+            <article class="kpi-card"><div class="kpi-top"><span>Rejected orders</span></div><strong id="warehouse-plan-rejected">—</strong></article>
+            <article class="kpi-card"><div class="kpi-top"><span>Unassigned orders</span></div><strong id="warehouse-plan-unassigned">—</strong></article>
+            <article class="kpi-card"><div class="kpi-top"><span>Optimization-failed</span></div><strong id="warehouse-plan-failed">—</strong><small id="warehouse-plan-partial">— partially optimized</small></article>
+          </div>
+          <p class="warehouse-plan-note" id="warehouse-plan-note">
+            Stage counts can overlap and should not be added together. Exact-once coverage applies to pending orders at this warehouse.
+          </p>
+          <div class="warehouse-plan-outcomes">
+            <section><h3>Rejected orders</h3><ul id="warehouse-plan-rejected-list"></ul></section>
+            <section><h3>Unassigned orders</h3><ul id="warehouse-plan-unassigned-list"></ul></section>
+            <section><h3>Optimization failures</h3><ul id="warehouse-plan-failures-list"></ul></section>
+          </div>
+        </section>
+
+        <section class="panel optimization-panel" id="optimization">
+          <div class="panel-heading"><div><div class="section-kicker">PREVIEW CONTROLS</div><h2>Run routing optimization</h2><p>Evaluate a read-only route plan for pending deliveries.</p></div><span class="readonly-label">▣ &nbsp;No live changes</span></div>
+          <form id="optimization-form" class="optimization-form">
+            <label class="field warehouse-field"><span>Warehouse <b>*</b></span><select id="warehouse-id" name="warehouse_id" required disabled><option value="">Loading warehouses…</option></select><small>Select an active warehouse for this preview.</small></label>
+            <div class="optimization-actions">
+              <button class="primary-button" id="run-button" type="submit"><i class="button-spinner"></i><span class="button-symbol">◌</span><span class="button-label">Run complete plan</span></button>
+              <button class="secondary-button global-preview-button" id="run-global-preview" type="button">
+                <i class="button-spinner"></i><span class="button-symbol">◎</span>
+                <span class="button-label">Global Routing Preview</span>
+              </button>
+            </div>
+          </form>
+          <div class="inline-error" id="inline-error" role="alert" hidden></div>
+        </section>
+
+        <section class="panel global-results-panel" id="global-results" hidden aria-live="polite">
+          <div class="panel-heading compact">
+            <div><div class="section-kicker">GLOBAL FLEET PLAN</div><h2>Global routing preview</h2>
+              <p>Read-only plan for pending orders at all active warehouses.</p></div>
+            <span class="global-preview-status" id="global-preview-status" data-state="idle">Not run</span>
+          </div>
+          <p class="global-preview-message" id="global-preview-message">Global preview has not been run.</p>
+          <div class="inline-error global-preview-error" id="global-preview-error" role="alert" hidden></div>
+
+          <div class="global-summary-grid" aria-label="Global order accounting">
+            <article class="kpi-card"><div class="kpi-top"><span>Active pending orders</span></div><strong id="global-active-pending">—</strong><small>Exact-once accounting scope</small></article>
+            <article class="kpi-card"><div class="kpi-top"><span>Prepared orders</span></div><strong id="global-prepared">—</strong><small>Valid for trip planning</small></article>
+            <article class="kpi-card"><div class="kpi-top"><span>Rejected orders</span></div><strong id="global-rejected">—</strong><small>Preparation rejected</small></article>
+            <article class="kpi-card"><div class="kpi-top"><span>Unassigned orders</span></div><strong id="global-unassigned">—</strong><small>Could not be packed into trips</small></article>
+            <article class="kpi-card"><div class="kpi-top"><span>Inactive-warehouse orders</span></div><strong id="global-inactive">—</strong><small>Excluded from active routing scope</small></article>
+            <article class="kpi-card"><div class="kpi-top"><span>Optimization-failed orders</span></div><strong id="global-optimization-failed">—</strong><small><span id="global-partial-orders">—</span> partially optimized</small></article>
+          </div>
+          <p class="global-coverage-note">Exact-once coverage applies to active-warehouse pending orders only. Inactive-warehouse orders are shown separately and are not routed.</p>
+
+          <div class="global-order-groups">
+            <section class="global-order-group"><h3>Unassigned orders</h3><ul id="global-unassigned-list"></ul></section>
+            <section class="global-order-group"><h3>Rejected orders</h3><ul id="global-rejected-list"></ul></section>
+            <section class="global-order-group"><h3>Inactive-warehouse orders</h3><ul id="global-inactive-list"></ul></section>
+          </div>
+
+          <section class="global-map-panel">
+            <div class="panel-heading compact"><div><div class="section-kicker">GLOBAL ROUTE MAP</div><h3>OR-Tools + GLS routes</h3>
+              <p>Each route uses its vehicle's home warehouse. Stops follow the optimizer's returned order.</p></div></div>
+            <div class="map-frame"><div id="global-route-map" aria-label="Global route map showing home warehouses and delivery stops"></div>
+              <div class="map-placeholder" id="global-map-placeholder"><span class="placeholder-icon">⌖</span><strong>Global map unavailable</strong><span>Run a global preview to load routes.</span></div></div>
+            <div class="vehicle-legend" id="global-vehicle-legend" aria-label="Global trip route colors"></div>
+            <p class="global-map-message" id="global-map-message" hidden></p>
+          </section>
+
+          <section class="global-trips-section">
+            <div class="panel-heading compact"><div><div class="section-kicker">SEQUENTIAL VEHICLE TRIPS</div><h3>Trips by vehicle</h3>
+              <p>Trips are ordered by vehicle and trip sequence; each trip starts and ends at its home warehouse.</p></div></div>
+            <div class="global-vehicles" id="global-vehicles"></div>
+          </section>
+        </section>
+
+        <section class="content-grid comparison-map-grid">
+          <article class="panel" id="comparison">
+            <div class="panel-heading compact"><div><div class="section-kicker">PERFORMANCE</div><h2>Algorithm comparison</h2><p>Distance and time estimates use the same OSRM matrix.</p></div><span class="subtle-chip">3 approaches</span></div>
+            <div class="comparison-chart" id="comparison-chart"><div class="chart-empty">Run an optimization preview to compare algorithms.</div></div>
+            <div class="table-wrap"><table class="comparison-table"><thead><tr><th>Algorithm</th><th>Distance</th><th>Drive time</th><th>Runtime</th><th>Improvement</th></tr></thead><tbody id="comparison-body"><tr><td class="empty-cell" colspan="5">No optimization results yet.</td></tr></tbody></table></div>
+          </article>
+          <article class="panel map-panel" id="map-section">
+            <div class="panel-heading compact"><div><div class="section-kicker">GEOGRAPHIC VIEW</div><h2>Route visualization</h2><p>Warehouse, deliveries, and vehicle stop order.</p></div><span class="map-live-tag"><i></i> OpenStreetMap</span></div>
+            <div class="map-frame"><div id="route-map" aria-label="Map showing warehouse and delivery stop locations"></div><div class="map-placeholder" id="map-placeholder"><span class="placeholder-icon">⌖</span><strong>Map data will appear here</strong><span>Run a preview to load real warehouse and delivery coordinates.</span></div></div>
+            <div class="map-legend"><span><i class="legend-warehouse"></i> Warehouse</span><span><i class="legend-stop"></i> Delivery stop</span><span><i class="legend-line"></i> Stop sequence connector</span></div>
+            <div class="vehicle-legend" id="vehicle-legend" aria-label="Vehicle route colors"></div>
+            <p class="map-disclaimer">Connectors indicate stop order only; road geometry is not included in the API response.</p>
+          </article>
+        </section>
+
+        <section class="panel data-panel" id="assignments">
+          <div class="panel-heading compact"><div><div class="section-kicker">FLEET PLAN</div><h2>Vehicle assignments</h2><p>One row per sequential trip; vehicles may perform multiple trips from their home warehouse.</p></div><span class="subtle-chip" id="assignment-count">0 assigned</span></div>
+          <div class="table-wrap"><table><thead><tr><th>Vehicle / trip</th><th>Driver / home warehouse</th><th>Orders</th><th>Assigned weight</th><th>Weight capacity</th><th>Weight used</th><th>Assigned volume</th><th>Volume capacity</th><th>Volume used</th><th>Distance</th><th>Drive time</th><th>Directions</th></tr></thead><tbody id="assignment-body"><tr><td class="empty-cell" colspan="12">Run an optimization preview to see vehicle assignments.</td></tr></tbody></table></div>
+        </section>
+
+        <section class="content-grid">
+          <article class="panel data-panel" id="sequence">
+            <div class="panel-heading compact"><div><div class="section-kicker">STOP PLAN</div><h2>Delivery sequence</h2><p>Optimizer sequences remain separate and ordered by vehicle and trip number.</p></div></div>
+            <div class="table-wrap"><table><thead><tr><th>Vehicle / trip</th><th>Engine / stop</th><th>Order ID</th><th>Delivery location</th><th>Order weight</th><th>Order volume</th></tr></thead><tbody id="sequence-body"><tr><td class="empty-cell" colspan="6">Run an optimization preview to see delivery sequence.</td></tr></tbody></table></div>
+            <p class="table-footnote">Stop order is preserved exactly as returned by each optimizer. VROOM location coordinates are shown only when they are returned.</p>
+          </article>
+        </section>
+        <footer class="page-footer"><span>Last Mile Delivery <i>·</i> Routing preview dashboard</span><span>Read-only optimization <i>·</i> Powered by FastAPI</span></footer>
+      </div>
+    </main>
+  </div>
+</body>
+</html>
