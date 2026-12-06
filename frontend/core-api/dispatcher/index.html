@@ -4,13 +4,32 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex">
-  <title>Dispatcher</title>
+  <title>Dispatcher Console</title>
   <link rel="stylesheet" href="/dispatcher/assets/css/panel.css">
+  <link rel="stylesheet" href="/dispatcher/assets/css/dispatcher.css">
 </head>
-<body>
-  <main class="panel">
-    <h1>Dispatcher panel</h1>
-    <p>This section is being set up.</p>
+<body class="dispatcher-page">
+  <header class="dispatch-header"><a href="/dispatcher"><span class="brand-mark">L</span><span><strong>Dispatch console</strong><small>Route planning &amp; assignment</small></span></a><div><span id="snapshot-age" role="status">Loading operations…</span><a href="/fleet-manager">Fleet manager</a><button id="sign-out" type="button">Sign out</button></div></header>
+  <main class="dispatch-layout">
+    <section class="dispatch-intro"><div><p class="eyebrow">LIVE OPERATIONS</p><h1>Build a delivery run</h1><p>Choose a warehouse batch and available vehicles. VROOM assigns stops and sequence within each vehicle’s capacity and shift window.</p></div><div class="queue-summary"><strong id="pending-count">—</strong><span>orders ready to assign</span></div></section>
+
+    <section class="planner-card" aria-labelledby="plan-heading">
+      <div class="section-title"><div><h2 id="plan-heading">1. Choose a warehouse and shift</h2><p>Only pending orders and currently available drivers are eligible.</p></div><button id="refresh" class="secondary-button" type="button">Refresh data</button></div>
+      <div class="planning-fields">
+        <label>Warehouse<select id="warehouse-select" required><option value="">Loading warehouses…</option></select></label>
+        <label>Shift starts<input id="shift-start" type="datetime-local" required></label>
+        <label>Shift ends<input id="shift-end" type="datetime-local" required></label>
+      </div>
+    </section>
+
+    <div class="planner-columns">
+      <section class="planner-card" aria-labelledby="orders-heading"><div class="section-title"><div><h2 id="orders-heading">2. Select orders</h2><p id="order-help">Choose pending orders from this warehouse.</p></div><button id="select-visible" class="text-button" type="button">Select visible</button></div><label class="search-label" for="order-search">Search order or merchant</label><input id="order-search" class="search-input" type="search" placeholder="Order reference or merchant" maxlength="80"><div id="orders-list" class="selection-list"><p class="empty-state">Loading orders…</p></div></section>
+      <section class="planner-card" aria-labelledby="vehicles-heading"><div class="section-title"><div><h2 id="vehicles-heading">3. Select vehicles</h2><p id="vehicle-help">Available drivers and active vehicles.</p></div></div><div id="vehicles-list" class="selection-list"><p class="empty-state">Loading driver roster…</p></div><aside class="planning-note"><strong>Capacity and route logic</strong><p>Weight and volume capacity are enforced by VROOM. Travel durations and distances come from the configured OSRM driving profile. Driver-specific vehicle profiles are not present in the current schema.</p></aside></section>
+    </div>
+
+    <section class="planner-footer"><div><strong id="selection-summary">Select orders and vehicles to continue.</strong><p id="feedback" role="status" aria-live="polite">Your selection is checked again by the Routing Worker before routes are saved.</p></div><button id="optimize" class="primary-button" type="button" disabled>Optimize &amp; assign routes</button></section>
+
+    <section class="planner-card active-routes"><div class="section-title"><div><h2>Active routes</h2><p>Assignments appear here after the routing worker persists and publishes them. Dispatcher/admin can request rescue for a route.</p></div><span class="live-tag">Refreshes every 15 seconds</span></div><div class="table-scroll"><table><thead><tr><th>Warehouse</th><th>Driver</th><th>Vehicle</th><th>Stops</th><th>Distance</th><th>Route state</th><th>Action</th></tr></thead><tbody id="route-rows"><tr><td colspan="7" class="empty-state">No active routes.</td></tr></tbody></table></div></section>
   </main>
   <script src="/dispatcher/assets/js/panel.js" defer></script>
 </body>

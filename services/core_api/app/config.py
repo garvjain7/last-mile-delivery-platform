@@ -38,6 +38,10 @@ class CoreAPIConfig(BaseModel):
     # --- Public base URL (used to construct password-reset links in emails) ---
     public_base_url: str = os.getenv("PUBLIC_BASE_URL", "http://localhost:8000")
 
+    # --- Internal Control Tower endpoints; browser traffic stays same-origin ---
+    control_tower_ws_url: str = os.getenv("CONTROL_TOWER_WS_URL", "")
+    control_tower_api_url: str = os.getenv("CONTROL_TOWER_API_URL", "")
+
     # --- Admin operations ---
     app_timezone: str = os.getenv("APP_TIMEZONE", "Asia/Kolkata")
     stale_pending_hours: int = int(os.getenv("STALE_PENDING_HOURS", "4"))

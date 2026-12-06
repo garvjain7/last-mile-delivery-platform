@@ -25,7 +25,7 @@ from sqlalchemy import (
     UniqueConstraint,
     text,
 )
-from sqlalchemy.dialects.postgresql import CITEXT, INET, UUID
+from sqlalchemy.dialects.postgresql import CITEXT, INET, JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 from sqlalchemy.sql import func
 
@@ -53,6 +53,27 @@ class OrderStatus(python_enum.Enum):
     attempt_failed   = "attempt_failed"
     returned         = "returned"
     cancelled        = "cancelled"
+
+
+class MerchantMemberRole(python_enum.Enum):
+    owner = "owner"
+    member = "member"
+
+
+class OrderReason(python_enum.Enum):
+    out_of_stock = "out_of_stock"
+    invalid_customer_details = "invalid_customer_details"
+    unable_to_fulfil = "unable_to_fulfil"
+    customer_requested = "customer_requested"
+    other = "other"
+
+
+class NotificationType(python_enum.Enum):
+    order_placed = "order_placed"
+    order_received = "order_received"
+    order_delivered = "order_delivered"
+    order_attempt_failed = "order_attempt_failed"
+    order_returned = "order_returned"
 
 
 class VehicleType(python_enum.Enum):
@@ -144,6 +165,7 @@ class UserRole_(Base):
     Named UserRole_ to avoid collision with the UserRole enum class."""
 
     __tablename__ = "user_roles"
+    __table_args__ = (Index("idx_user_roles_role", "role"),)
 
     user_id:    Mapped[uuid.UUID]           = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
     role:       Mapped[UserRole]            = mapped_column(Enum(UserRole, name="user_role"), primary_key=True)
@@ -157,6 +179,7 @@ class RefreshToken(Base):
     """Stores the hash of an active refresh token. revoked_at=NULL means active."""
 
     __tablename__ = "refresh_tokens"
+    __table_args__ = (Index("idx_refresh_tokens_user_active", "user_id", postgresql_where=text("revoked_at IS NULL")),)
 
     id:         Mapped[uuid.UUID]          = mapped_column(UUID(as_uuid=True), primary_key=True, server_default=func.uuid_generate_v4())
     user_id:    Mapped[uuid.UUID]          = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
@@ -173,6 +196,7 @@ class PasswordResetToken(Base):
     """Stores the hash of a password-reset token. used_at=NULL means unused."""
 
     __tablename__ = "password_reset_tokens"
+    __table_args__ = (Index("idx_password_reset_user_pending", "user_id", postgresql_where=text("used_at IS NULL")),)
 
     id:         Mapped[uuid.UUID]          = mapped_column(UUID(as_uuid=True), primary_key=True, server_default=func.uuid_generate_v4())
     user_id:    Mapped[uuid.UUID]          = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
@@ -194,6 +218,7 @@ class Merchant(Base):
 
     __tablename__ = "merchants"
     __table_args__ = (
+        Index("uq_merchants_name_ci", text("lower(btrim(name))"), unique=True),
         CheckConstraint(
             "contact_phone IS NULL OR contact_phone ~ '^\\+[1-9][0-9]{7,14}$'",
             name="merchants_contact_phone_format",
@@ -217,6 +242,7 @@ class Warehouse(Base):
     The GiST index on location enables O(log n) KNN nearest-warehouse queries."""
 
     __tablename__ = "warehouses"
+    __table_args__ = (Index("idx_warehouses_location", "location", postgresql_using="gist"),)
 
     id:         Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, server_default=func.uuid_generate_v4())
     code:       Mapped[str]       = mapped_column(Text, unique=True, nullable=False)
@@ -236,9 +262,14 @@ class MerchantMember(Base):
     """Scopes a user to a merchant organisation."""
 
     __tablename__ = "merchant_members"
+    __table_args__ = (
+        Index("uq_merchant_members_user", "user_id", unique=True),
+        Index("idx_merchant_members_merchant", "merchant_id"),
+    )
 
     user_id:     Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
     merchant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("merchants.id", ondelete="CASCADE"), primary_key=True)
+    member_role: Mapped[MerchantMemberRole] = mapped_column(Enum(MerchantMemberRole, name="merchant_member_role"), nullable=False, server_default="member")
     created_at:  Mapped[datetime]  = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     user:     Mapped["User"]     = relationship("User")
@@ -249,6 +280,7 @@ class WarehouseStaff(Base):
     """Scopes a user (dispatcher / fleet manager) to a warehouse."""
 
     __tablename__ = "warehouse_staff"
+    __table_args__ = (Index("idx_warehouse_staff_warehouse", "warehouse_id"),)
 
     user_id:      Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
     warehouse_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("warehouses.id", ondelete="CASCADE"), primary_key=True)
@@ -287,15 +319,21 @@ class Driver(Base):
     status defaults to 'pending' (approval required before going active)."""
 
     __tablename__ = "drivers"
+    __table_args__ = (
+        Index("idx_drivers_status", "status"),
+        Index("idx_drivers_home_warehouse", "home_warehouse_id"),
+    )
 
     user_id:    Mapped[uuid.UUID]           = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), primary_key=True)
     vehicle_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("vehicles.id"), unique=True, nullable=True)
+    home_warehouse_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("warehouses.id", ondelete="RESTRICT"), nullable=True)
     status:     Mapped[DriverStatus]        = mapped_column(Enum(DriverStatus, name="driver_status"), nullable=False, server_default="pending")
     created_at: Mapped[datetime]            = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at: Mapped[datetime]            = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     user:    Mapped["User"]              = relationship(back_populates="driver_profile")
     vehicle: Mapped[Optional["Vehicle"]] = relationship(back_populates="driver")
+    home_warehouse: Mapped[Optional["Warehouse"]] = relationship()
     routes:  Mapped[List["Route"]]       = relationship(back_populates="driver")
 
 
@@ -307,6 +345,13 @@ class Order(Base):
     __tablename__ = "orders"
     __table_args__ = (
         UniqueConstraint("merchant_id", "merchant_order_ref", name="uq_orders_merchant_ref"),
+        Index("idx_orders_warehouse_active", "warehouse_id", "status", postgresql_where=text("status IN ('placed', 'sent', 'pending', 'assigned', 'out_for_delivery', 'attempt_failed')")),
+        Index("idx_orders_merchant_created", "merchant_id", text("created_at DESC")),
+        Index("idx_orders_customer_created", "customer_id", text("created_at DESC"), postgresql_where=text("customer_id IS NOT NULL")),
+        Index("idx_orders_created", text("created_at DESC"), text("id DESC")),
+        Index("idx_orders_merchant_status", "merchant_id", "status"),
+        Index("idx_orders_merchant_placed", "merchant_id", "created_at", postgresql_where=text("status = 'placed'")),
+        Index("idx_orders_delivery_location", "delivery_location", postgresql_using="gist"),
         Index(
             "uq_orders_customer_idempotency_key",
             "customer_id",
@@ -363,6 +408,9 @@ class Route(Base):
 
     __tablename__ = "routes"
     __table_args__ = (
+        Index("uq_routes_driver_active", "driver_id", unique=True, postgresql_where=text("status IN ('planned', 'in_progress')")),
+        Index("idx_routes_warehouse_active", "warehouse_id", "status", postgresql_where=text("status IN ('planned', 'in_progress')")),
+        Index("idx_routes_driver_created", "driver_id", text("created_at DESC")),
         CheckConstraint("version > 0", name="routes_version_positive"),
         CheckConstraint("total_distance_m >= 0", name="routes_distance_non_negative"),
         CheckConstraint("total_duration_s >= 0", name="routes_duration_non_negative"),
@@ -397,6 +445,9 @@ class RouteStop(Base):
     __table_args__ = (
         UniqueConstraint("route_id", "order_id", name="uq_route_stops_route_order"),
         UniqueConstraint("route_id", "sequence", name="uq_route_stops_sequence", deferrable=True, initially="DEFERRED"),
+        Index("uq_route_stops_order_pending", "order_id", unique=True, postgresql_where=text("status = 'pending'")),
+        Index("idx_route_stops_order", "order_id"),
+        Index("idx_route_stops_planned_location", "planned_location", postgresql_using="gist"),
         CheckConstraint("sequence > 0", name="route_stops_sequence_positive"),
         CheckConstraint(
             "(status = 'failed') = (failure_reason IS NOT NULL)",
@@ -432,9 +483,15 @@ class OrderEvent(Base):
 
     __tablename__ = "order_events"
     __table_args__ = (
+        Index("idx_order_events_order", "order_id", "occurred_at", "id"),
+        Index("idx_order_events_occurred", "occurred_at", "to_status"),
         CheckConstraint(
             "from_status IS DISTINCT FROM to_status",
             name="order_events_distinct_status",
+        ),
+        CheckConstraint(
+            "reason_code IS DISTINCT FROM 'other' OR note IS NOT NULL",
+            name="chk_reason_other_has_note",
         ),
     )
 
@@ -444,9 +501,30 @@ class OrderEvent(Base):
     to_status:     Mapped[OrderStatus]            = mapped_column(Enum(OrderStatus, name="order_status"), nullable=False)
     route_stop_id: Mapped[Optional[uuid.UUID]]    = mapped_column(UUID(as_uuid=True), ForeignKey("route_stops.id"), nullable=True)
     actor_user_id: Mapped[Optional[uuid.UUID]]    = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=True)
+    reason_code:   Mapped[Optional[OrderReason]]  = mapped_column(Enum(OrderReason, name="order_reason"), nullable=True)
+    note:          Mapped[Optional[str]]          = mapped_column(Text, nullable=True)
+    metadata_json: Mapped[Optional[dict]]         = mapped_column("metadata", JSONB, nullable=True)
     occurred_at:   Mapped[datetime]               = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     order: Mapped["Order"] = relationship(back_populates="events")
+
+
+class Notification(Base):
+    """In-app merchant notification created transactionally from order events."""
+
+    __tablename__ = "notifications"
+    __table_args__ = (
+        Index("idx_notifications_user_created", "user_id", text("created_at DESC"), text("id DESC")),
+        Index("idx_notifications_user_unread", "user_id", postgresql_where=text("read_at IS NULL")),
+    )
+
+    id:         Mapped[uuid.UUID]           = mapped_column(UUID(as_uuid=True), primary_key=True, server_default=func.uuid_generate_v4())
+    user_id:    Mapped[uuid.UUID]           = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    merchant_id:Mapped[uuid.UUID]           = mapped_column(UUID(as_uuid=True), ForeignKey("merchants.id"), nullable=False)
+    order_id:   Mapped[uuid.UUID]           = mapped_column(UUID(as_uuid=True), ForeignKey("orders.id"), nullable=False)
+    type:       Mapped[NotificationType]    = mapped_column(Enum(NotificationType, name="notification_type"), nullable=False)
+    created_at: Mapped[datetime]            = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    read_at:    Mapped[Optional[datetime]]  = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 # ---------------------------------------------------------------------------
@@ -462,6 +540,15 @@ class AdminAuditLog(Base):
     details is JSONB; never store secrets, tokens or passwords in it."""
 
     __tablename__ = "admin_audit_log"
+    __table_args__ = (
+        Index("idx_audit_occurred", text("occurred_at DESC"), text("id DESC")),
+        Index("idx_audit_actor", "actor_user_id", text("occurred_at DESC")),
+        Index("idx_audit_target", "target_type", "target_id"),
+        CheckConstraint(
+            "target_type IN ('user','driver','merchant','warehouse')",
+            name="admin_audit_log_target_type_check",
+        ),
+    )
 
     id:            Mapped[int]                    = mapped_column(BigInteger, Identity(always=True), primary_key=True)
     actor_user_id: Mapped[Optional[uuid.UUID]]    = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)

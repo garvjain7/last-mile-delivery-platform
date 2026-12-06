@@ -4,14 +4,88 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex">
-  <title>Fleet manager</title>
+  <title>Fleet Control Tower</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="anonymous">
   <link rel="stylesheet" href="/fleet-manager/assets/css/panel.css">
+  <link rel="stylesheet" href="/fleet-manager/assets/css/control-tower.css">
 </head>
-<body>
-  <main class="panel">
-    <h1>Fleet manager panel</h1>
-    <p>This section is being set up.</p>
+<body class="fleet-manager-page">
+  <header class="fleet-topbar">
+    <a class="fleet-brand" href="/fleet-manager" aria-label="Fleet Control Tower home">
+      <span class="fleet-brand-mark" aria-hidden="true">L</span>
+      <span><strong>Fleet Control Tower</strong><small>Live operations</small></span>
+    </a>
+    <div class="fleet-top-actions">
+      <span id="connection-state" class="connection-state is-connecting" role="status" aria-live="polite"><span class="connection-dot"></span> Connecting</span>
+      <span class="last-update">Updated <time id="last-update">—</time></span>
+      <button id="sign-out" class="fleet-signout" type="button">Sign out</button>
+    </div>
+  </header>
+
+  <nav class="fleet-nav" aria-label="Operations sections">
+    <a href="#network-overview">Overview</a>
+    <a href="#warehouse-operations">Warehouses</a>
+    <a href="#fleet-roster">Drivers &amp; vehicles</a>
+    <a href="#dispatch-queue">Dispatch queue</a>
+    <a class="dispatcher-link" href="/dispatcher">Dispatcher console</a>
+  </nav>
+
+  <main class="fleet-layout">
+    <section id="network-overview" class="fleet-overview" aria-label="Live fleet overview">
+      <div class="fleet-heading">
+        <div><p class="eyebrow">OPERATIONS</p><h1>Fleet overview</h1><p class="muted">Current driver and route state from the live event stream.</p></div>
+        <p id="data-message" class="data-message" role="status" aria-live="polite">Waiting for the first live snapshot.</p>
+      </div>
+      <div class="metric-grid" aria-label="Live totals">
+        <article class="metric-card"><span>Tracked drivers</span><strong id="metric-drivers">0</strong></article>
+        <article class="metric-card"><span>Drivers on route</span><strong id="metric-on-route">0</strong></article>
+        <article class="metric-card"><span>Stale drivers</span><strong id="metric-stale">0</strong></article>
+        <article class="metric-card"><span>Active routes</span><strong id="metric-routes">0</strong></article>
+        <article class="metric-card"><span>Orders awaiting dispatch</span><strong id="metric-queue">—</strong></article>
+        <article class="metric-card"><span>Delivered today</span><strong id="metric-delivered">—</strong></article>
+      </div>
+
+      <div class="fleet-content-grid">
+        <section class="fleet-map-panel" aria-labelledby="map-heading">
+          <div class="section-heading"><div><h2 id="map-heading">Live operations map</h2><p class="muted">Warehouse locations and live drivers. Select a route to show its numbered stops.</p></div><span class="map-legend"><i class="legend-warehouse"></i> Warehouse <i class="legend-driver"></i> Driver <i class="legend-stale"></i> Stale</span></div>
+          <div id="fleet-map" class="fleet-map" role="region" aria-label="Map showing live driver locations and selected route stops"></div>
+          <p id="map-message" class="map-message" aria-live="polite"></p>
+        </section>
+
+        <aside class="fleet-alert-panel" aria-labelledby="alerts-heading">
+          <div class="section-heading"><div><h2 id="alerts-heading">Needs attention</h2><p class="muted">Stale drivers, failed stops, and rescue requests.</p></div><span id="alert-count" class="count-pill">0</span></div>
+          <ul id="alert-list" class="alert-list"><li class="empty-state">No active alerts.</li></ul>
+        </aside>
+      </div>
+
+      <section id="warehouse-operations" class="fleet-list-panel operations-panel" aria-labelledby="warehouses-heading">
+        <div class="section-heading"><div><h2 id="warehouses-heading">Warehouse operations</h2><p class="muted">Order workload and active routes by facility.</p></div><span id="warehouse-updated" class="muted">Waiting for Core API snapshot</span></div>
+        <div id="warehouse-grid" class="warehouse-grid"><p class="empty-state">Warehouse data is loading.</p></div>
+      </section>
+
+      <section id="fleet-roster" class="fleet-list-panel operations-panel" aria-labelledby="roster-heading">
+        <div class="section-heading"><div><h2 id="roster-heading">Drivers &amp; vehicles</h2><p id="driver-summary" class="muted">Waiting for live and roster data.</p></div></div>
+        <div class="list-toolbar"><label for="driver-search">Find driver or vehicle</label><input id="driver-search" type="search" maxlength="80" placeholder="Name, driver ID, or registration"><label for="driver-filter">Show</label><select id="driver-filter"><option value="all">All drivers</option><option value="available">Available</option><option value="offline">Offline</option><option value="on_route">On route</option><option value="stale">Stale location</option></select></div>
+        <div class="table-scroll"><table><thead><tr><th scope="col">Driver</th><th scope="col">Availability</th><th scope="col">Vehicle &amp; capacity</th><th scope="col">Route</th><th scope="col">Last location</th></tr></thead><tbody id="driver-rows"><tr><td colspan="5" class="empty-state">No driver roster data yet.</td></tr></tbody></table></div>
+      </section>
+
+      <div class="fleet-lists-grid">
+        <section class="fleet-list-panel" aria-labelledby="routes-heading">
+          <div class="section-heading"><div><h2 id="routes-heading">Active routes</h2><p id="route-summary" class="muted">Waiting for published routes.</p></div></div>
+          <div class="table-scroll"><table><thead><tr><th scope="col">Route ID</th><th scope="col">Driver</th><th scope="col">Progress</th><th scope="col">State</th></tr></thead><tbody id="route-rows"><tr><td colspan="4" class="empty-state">No active routes.</td></tr></tbody></table></div>
+          <section id="route-detail" class="route-detail" hidden aria-live="polite"></section>
+        </section>
+      </div>
+
+      <section id="dispatch-queue" class="fleet-list-panel operations-panel" aria-labelledby="queue-heading">
+        <div class="section-heading"><div><h2 id="queue-heading">Warehouse handoff &amp; dispatch queue</h2><p class="muted">Orders awaiting warehouse processing or dispatch. Route assignment stays with dispatchers.</p></div><a class="dispatcher-link" href="/dispatcher">Open dispatcher console</a></div>
+        <div class="list-toolbar"><label for="warehouse-filter">Warehouse</label><select id="warehouse-filter"><option value="all">All warehouses</option></select></div>
+        <div class="table-scroll"><table><thead><tr><th scope="col">Order ref</th><th scope="col">Merchant</th><th scope="col">Warehouse</th><th scope="col">Status</th><th scope="col">Load</th><th scope="col">Created</th></tr></thead><tbody id="queue-rows"><tr><td colspan="6" class="empty-state">Loading dispatch queue.</td></tr></tbody></table></div>
+      </section>
+    </section>
   </main>
-  <script src="/fleet-manager/assets/js/panel.js" defer></script>
+
+  <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous"></script>
+  <script type="module" src="/fleet-manager/assets/js/panel.js"></script>
 </body>
 </html>

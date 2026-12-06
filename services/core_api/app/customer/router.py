@@ -10,11 +10,11 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
 from pydantic import BaseModel
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from db_models.models import Merchant, Order, OrderEvent, OrderStatus, User
+from db_models.models import Merchant, MerchantMember, Order, OrderEvent, OrderStatus, User, UserRole, UserRole_
 from services.core_api.app.admin.security import csrf_check
 from services.core_api.app.auth.dependencies import require_self_customer
 from services.core_api.app.database.connection import get_db_session
@@ -257,9 +257,16 @@ async def list_request_sellers(
     customer: User = Depends(require_self_customer),
     db: AsyncSession = Depends(get_db_session),
 ):
+    eligible_member = exists(
+        select(1)
+        .select_from(MerchantMember)
+        .join(User, User.id == MerchantMember.user_id)
+        .join(UserRole_, (UserRole_.user_id == User.id) & (UserRole_.role == UserRole.merchant))
+        .where(MerchantMember.merchant_id == Merchant.id, User.is_active.is_(True))
+    )
     result = await db.execute(
         select(Merchant.id, Merchant.name)
-        .where(Merchant.is_active.is_(True))
+        .where(Merchant.is_active.is_(True), eligible_member)
         .order_by(Merchant.name)
     )
     return [{"id": str(row.id), "name": row.name} for row in result]

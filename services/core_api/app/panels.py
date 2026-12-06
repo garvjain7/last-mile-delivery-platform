@@ -9,20 +9,22 @@ from typing import Optional
 from urllib.parse import quote
 
 from fastapi import APIRouter, Cookie, Depends, Request
-from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse, Response
 from jose import JWTError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from db_models.models import User
-from services.core_api.app.admin.security import ADMIN_SECURITY_HEADERS
+from services.core_api.app.admin.security import ADMIN_SECURITY_HEADERS, fleet_manager_security_headers
+from services.core_api.app.config import config
 from services.core_api.app.auth.security import decode_access_token
 from services.core_api.app.auth.dependencies import resolve_self_customer
 from services.core_api.app.database.connection import get_db_session
 
 router = APIRouter()
 PANEL_ROOT = Path(__file__).resolve().parents[3] / "frontend" / "core-api"
+FLEET_MANAGER_HTML = (PANEL_ROOT / "fleet-manager" / "index.html").read_text(encoding="utf-8")
 ADMIN_PAGE_FILES = {
     "overview": "index.html",
     "drivers": "drivers.html",
@@ -80,12 +82,16 @@ async def serve_panel(
         )
 
     roles = {user_role.role.value for user_role in user.roles}
-    if role not in roles:
+    # Merchant pages contain only the generic shell; /api/merchant/me is the
+    # authoritative membership gate and renders the setup/inactive stub.
+    allowed_roles = {role, "admin"} if role in {"fleet_manager", "dispatcher"} else {role}
+    if not roles.intersection(allowed_roles) and role != "merchant":
         return PlainTextResponse("Access denied", status_code=403, headers=ADMIN_SECURITY_HEADERS)
 
     if not file.is_file():
         return Response(status_code=404, headers=ADMIN_SECURITY_HEADERS)
-    return FileResponse(file, headers=ADMIN_SECURITY_HEADERS)
+    headers = fleet_manager_security_headers() if role in {"fleet_manager", "dispatcher"} else ADMIN_SECURITY_HEADERS
+    return FileResponse(file, headers=headers)
 
 
 async def serve_panel_asset(
@@ -96,11 +102,14 @@ async def serve_panel_asset(
     db: AsyncSession,
 ) -> Response:
     asset_root = (PANEL_ROOT / role.replace("_", "-")).resolve()
+    shared_admin_asset = None
+    if role == "merchant" and asset_path in {"css/admin.css", "css/tokens.css"}:
+        shared_admin_asset = (PANEL_ROOT / "admin" / asset_path).resolve()
     if asset_path == "css/panel.css":
         asset_root = (PANEL_ROOT / "shared").resolve()
-    asset_file = (asset_root / asset_path).resolve()
+    asset_file = shared_admin_asset or (asset_root / asset_path).resolve()
     try:
-        asset_file.relative_to(asset_root)
+        asset_file.relative_to((PANEL_ROOT / "admin").resolve() if shared_admin_asset else asset_root)
     except ValueError:
         return Response(status_code=404, headers=ADMIN_SECURITY_HEADERS)
     return await serve_panel(role, asset_file, request, access_token, db)
@@ -240,6 +249,42 @@ async def merchant_panel(
     return await serve_panel("merchant", PANEL_ROOT / "merchant" / "index.html", request, access_token, db)
 
 
+@router.get("/merchant/orders", include_in_schema=False)
+async def merchant_orders_page(request: Request, access_token: Optional[str] = Cookie(None),
+                               db: AsyncSession = Depends(get_db_session)) -> Response:
+    return await serve_panel("merchant", PANEL_ROOT / "merchant" / "orders.html", request, access_token, db)
+
+
+@router.get("/merchant/orders/{order_id}", include_in_schema=False)
+async def merchant_order_page(order_id: str, request: Request, access_token: Optional[str] = Cookie(None),
+                              db: AsyncSession = Depends(get_db_session)) -> Response:
+    return await serve_panel("merchant", PANEL_ROOT / "merchant" / "order.html", request, access_token, db)
+
+
+@router.get("/merchant/labels", include_in_schema=False)
+async def merchant_labels_page(request: Request, access_token: Optional[str] = Cookie(None),
+                               db: AsyncSession = Depends(get_db_session)) -> Response:
+    return await serve_panel("merchant", PANEL_ROOT / "merchant" / "labels.html", request, access_token, db)
+
+
+@router.get("/merchant/notifications", include_in_schema=False)
+async def merchant_notifications_page(request: Request, access_token: Optional[str] = Cookie(None),
+                                      db: AsyncSession = Depends(get_db_session)) -> Response:
+    return await serve_panel("merchant", PANEL_ROOT / "merchant" / "notifications.html", request, access_token, db)
+
+
+@router.get("/merchant/team", include_in_schema=False)
+async def merchant_team_page(request: Request, access_token: Optional[str] = Cookie(None),
+                             db: AsyncSession = Depends(get_db_session)) -> Response:
+    return await serve_panel("merchant", PANEL_ROOT / "merchant" / "team.html", request, access_token, db)
+
+
+@router.get("/merchant/company", include_in_schema=False)
+async def merchant_company_page(request: Request, access_token: Optional[str] = Cookie(None),
+                                db: AsyncSession = Depends(get_db_session)) -> Response:
+    return await serve_panel("merchant", PANEL_ROOT / "merchant" / "company.html", request, access_token, db)
+
+
 @router.get("/dispatcher", include_in_schema=False)
 async def dispatcher_panel(
     request: Request,
@@ -260,7 +305,11 @@ async def fleet_manager_panel(
     access_token: Optional[str] = Cookie(None),
     db: AsyncSession = Depends(get_db_session),
 ) -> Response:
-    return await serve_panel("fleet_manager", PANEL_ROOT / "fleet-manager" / "index.html", request, access_token, db)
+    file = PANEL_ROOT / "fleet-manager" / "index.html"
+    response = await serve_panel("fleet_manager", file, request, access_token, db)
+    if not isinstance(response, FileResponse):
+        return response
+    return HTMLResponse(FLEET_MANAGER_HTML, headers=fleet_manager_security_headers())
 
 
 @router.get("/fleet-manager/assets/{asset_path:path}", include_in_schema=False)

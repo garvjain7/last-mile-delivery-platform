@@ -18,6 +18,7 @@ from sqlalchemy.orm import selectinload
 from db_models.models import (
     Merchant,
     MerchantMember,
+    MerchantMemberRole,
     Order,
     OrderStatus,
     User,
@@ -383,11 +384,14 @@ async def create_merchant(
     existing_member = await db.scalar(
         select(MerchantMember).where(
             MerchantMember.user_id == owner_user.id,
-            MerchantMember.merchant_id == m.id,
         )
     )
+    if existing_member is not None and existing_member.merchant_id != m.id:
+        raise _409("This user already belongs to a merchant.", "owner_already_assigned")
     if existing_member is None:
-        db.add(MerchantMember(user_id=owner_user.id, merchant_id=m.id))
+        db.add(MerchantMember(user_id=owner_user.id, merchant_id=m.id, member_role=MerchantMemberRole.owner))
+    else:
+        existing_member.member_role = MerchantMemberRole.owner
 
     if user_created:
         raw_invite_token = await _issue_invite_token(owner_user, db)

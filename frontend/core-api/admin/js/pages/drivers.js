@@ -209,6 +209,47 @@ export function createDriversPage({ api, onToast, route }) {
       [['Vehicle type', data.vehicle.type.replaceAll('_', ' ')], ['Registration', data.vehicle.registration_number], ['Capacity', `${Number(data.vehicle.max_weight_kg).toLocaleString()} kg · ${Number(data.vehicle.max_volume_m3).toLocaleString()} m³`]].forEach(([label, value]) => { const item = el('div', 'driver-detail-field'); item.append(el('span', '', label), el('strong', '', value)); vehicle.append(item); });
     } else vehicle.append(el('p', 'driver-muted', 'No vehicle is assigned to this driver.'));
     drawer.append(detailBlock('Vehicle', vehicle));
+    const warehouseBlock = el('div', 'driver-detail-field-list');
+    const warehouseSelect = document.createElement('select');
+    warehouseSelect.setAttribute('aria-label', 'Driver home warehouse');
+    const unassigned = el('option', '', 'Unassigned — unavailable for dispatch');
+    unassigned.value = '';
+    warehouseSelect.append(unassigned);
+    const warehouseLoading = el('p', 'driver-muted', 'Loading active warehouses…');
+    warehouseBlock.append(warehouseLoading, warehouseSelect);
+    const saveWarehouse = el('button', 'button button-secondary', 'Save home warehouse');
+    saveWarehouse.type = 'button';
+    saveWarehouse.addEventListener('click', async () => {
+      saveWarehouse.disabled = true;
+      try {
+        await api.patch(`/api/admin/drivers/${encodeURIComponent(data.user_id)}/home-warehouse`, {
+          home_warehouse_id: warehouseSelect.value || null
+        });
+        onToast('Driver home warehouse updated.');
+        openDriver(data.user_id);
+      } catch (error) {
+        onToast(error.message || 'Could not update the driver home warehouse.', 'error');
+      } finally {
+        saveWarehouse.disabled = false;
+      }
+    });
+    warehouseBlock.append(saveWarehouse);
+    drawer.append(detailBlock('Home warehouse', warehouseBlock));
+    api.get('/api/admin/warehouses?status=active&sort=code&dir=asc&page=1&page_size=100')
+      .then((result) => {
+        if (state.drawerId !== data.user_id) return;
+        warehouseLoading.remove();
+        result.items.forEach((warehouse) => {
+          const option = el('option', '', `${warehouse.code} · ${warehouse.name}`);
+          option.value = warehouse.id;
+          warehouseSelect.append(option);
+        });
+        warehouseSelect.value = data.home_warehouse?.id || '';
+      })
+      .catch(() => {
+        warehouseLoading.textContent = 'Active warehouses could not be loaded. Close and reopen this driver record to retry.';
+        saveWarehouse.disabled = true;
+      });
     const stats = el('div', 'driver-stat-grid');
     [['Completed deliveries', data.stats.completed_deliveries], ['Failed stops', data.stats.failed_stops]].forEach(([label, value]) => { const card = el('div', 'driver-stat'); card.append(el('span', '', label), el('strong', '', Number(value).toLocaleString())); stats.append(card); });
     drawer.append(detailBlock('Delivery record', stats));

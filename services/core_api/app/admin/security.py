@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 from typing import Optional
 from urllib.parse import urlparse
+from urllib.parse import urlsplit
 
 from fastapi import Depends, HTTPException, Request, status
 
@@ -40,6 +41,24 @@ ADMIN_SECURITY_HEADERS: dict[str, str] = {
         "form-action 'self'"
     ),
 }
+
+
+def fleet_manager_security_headers() -> dict[str, str]:
+    """Allow the shared map assets and same-origin WebSocket proxy used by Fleet Manager."""
+    headers = dict(ADMIN_SECURITY_HEADERS)
+    parsed = urlsplit(config.public_base_url)
+    ws_scheme = "wss" if parsed.scheme == "https" else "ws"
+    control_origin = f"{ws_scheme}://{parsed.netloc}" if parsed.netloc else ""
+    headers["Content-Security-Policy"] = (
+        "default-src 'self'; "
+        "script-src 'self' https://cdn.jsdelivr.net; "
+        "style-src 'self' https://cdn.jsdelivr.net https://fonts.googleapis.com; "
+        "font-src https://fonts.gstatic.com; "
+        "img-src 'self' data: https://tile.openstreetmap.org; "
+        f"connect-src 'self' {control_origin}; "
+        "frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    )
+    return headers
 
 
 # ---------------------------------------------------------------------------

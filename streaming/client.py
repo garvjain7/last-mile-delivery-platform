@@ -34,7 +34,7 @@ async def close_redis_client() -> None:
 
 async def add_to_stream(stream_name: str, fields: dict) -> str:
     """
-    Publish an event to a Redis Stream, retaining approximately 10,000 entries.
+    Publish an event to a Redis Stream, retaining approximately 50,000 entries.
     """
     client = await get_redis_client()
-    return await client.xadd(stream_name, fields, maxlen=10_000, approximate=True)
+    return await client.xadd(stream_name, fields, maxlen=50_000, approximate=True)

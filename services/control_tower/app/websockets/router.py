@@ -1,44 +1,103 @@
-# High-speed Uvicorn/WebSocket broadcast router to dispatch views
-# WebSocket router and rescue trigger endpoint for Control Tower dashboard.
+"""Authenticated fleet snapshots, WebSocket deltas, and dispatcher rescue requests."""
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
-from typing import List
+import asyncio
+import logging
+import time
+import uuid
+from datetime import datetime, timezone
 
+from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, model_validator
+from redis.exceptions import RedisError
+
+from services.control_tower.app.config import config
+from services.control_tower.app.fleet_state.manager import FleetStateManager
+from services.control_tower.app.security import require_http_identity, verify_origin, websocket_identity
+from services.control_tower.app.websockets.manager import manager
+from streaming.client import add_to_stream, get_redis_client
+from streaming.schemas.events import RouteRescueRequestedEvent
+
+logger = logging.getLogger(__name__)
 router = APIRouter()
+_FLEET_VIEW_ROLES = {"fleet_manager", "dispatcher", "admin"}
+_RESCUE_ROLES = {"dispatcher", "admin"}
 
-class ConnectionManager:
-    """Manages active WebSocket connections for live fleet dashboard broadcasting."""
 
-    def __init__(self):
-        self.active_connections: List[WebSocket] = []
+class RescueRequestBody(BaseModel):
+    shift_end: datetime
 
-    async def connect(self, websocket: WebSocket):
-        await websocket.accept()
-        self.active_connections.append(websocket)
+    @model_validator(mode="after")
+    def validate_shift_end(self):
+        if self.shift_end.tzinfo is None or self.shift_end <= datetime.now(timezone.utc):
+            raise ValueError("A future timezone-aware shift end is required.")
+        return self
 
-    def disconnect(self, websocket: WebSocket):
-        if websocket in self.active_connections:
-            self.active_connections.remove(websocket)
-
-    async def broadcast(self, message: dict):
-        for connection in self.active_connections:
-            await connection.send_json(message)
-
-manager = ConnectionManager()
 
 @router.websocket("/ws/fleet")
-async def fleet_websocket_endpoint(websocket: WebSocket):
-    """WebSocket endpoint pushing targeted live driver/order state updates to Control Tower UI."""
-    await manager.connect(websocket)
+async def fleet_websocket_endpoint(websocket: WebSocket) -> None:
+    origin = websocket.headers.get("origin")
+    if not verify_origin(origin):
+        await websocket.close(code=4403, reason="Untrusted Origin")
+        return
+    identity = websocket_identity(websocket, _FLEET_VIEW_ROLES)
+    if identity is None:
+        await websocket.close(code=4401, reason="Authentication required")
+        return
+
+    redis_client = await get_redis_client()
+    state = FleetStateManager(redis_client)
+    await manager.connect(websocket, lambda: state.snapshot(config.stale_after_seconds))
     try:
         while True:
-            # TODO: Receive client ping or keepalive
-            await websocket.receive_text()
+            remaining = identity.expires_at - int(time.time())
+            if remaining <= 0:
+                await websocket.close(code=4401, reason="Access token expired")
+                return
+            try:
+                message = await asyncio.wait_for(websocket.receive_text(), timeout=min(25, remaining))
+            except asyncio.TimeoutError:
+                continue
+            if message == "ping":
+                await websocket.send_text("pong")
     except WebSocketDisconnect:
+        pass
+    finally:
         manager.disconnect(websocket)
 
-@router.post("/rescue/{vehicle_id}")
-async def trigger_rescue(vehicle_id: str):
-    """Trigger dynamic rescue re-route for an affected vehicle's remaining stops."""
-    # TODO: Publish rescue trigger event for Routing Worker to re-solve affected vehicle stops
-    return {"vehicle_id": vehicle_id, "status": "rescue_triggered"}
+
+@router.post("/rescue/{route_id}", status_code=202)
+async def trigger_route_rescue(route_id: uuid.UUID, request: Request, payload: RescueRequestBody) -> JSONResponse:
+    identity = require_http_identity(request, _RESCUE_ROLES)
+    redis_client = await get_redis_client()
+    state = FleetStateManager(redis_client)
+    event_id = str(uuid.uuid4())
+    lock_state = await state.rescue_lock(str(route_id), event_id)
+    if lock_state == -1:
+        raise HTTPException(status_code=404, detail="Active route not found.")
+    if lock_state == 0:
+        raise HTTPException(status_code=409, detail="A rescue request is already in progress.")
+    expected_version = int(await redis_client.hget(f"fleet:route:{route_id}", "rescue_base_version") or "0")
+    if expected_version < 1:
+        await state.release_rescue_lock(str(route_id), event_id)
+        raise HTTPException(status_code=409, detail="The active route version is unavailable.")
+
+    event = RouteRescueRequestedEvent(
+        event_id=event_id,
+        route_id=str(route_id),
+        requested_by=identity.user_id,
+        expected_version=expected_version,
+        shift_end=payload.shift_end.astimezone(timezone.utc).isoformat(),
+        requested_at=datetime.now(timezone.utc).isoformat(),
+    )
+    try:
+        await add_to_stream("route_stream", event.model_dump(mode="json"))
+    except (RedisError, asyncio.TimeoutError):
+        await state.release_rescue_lock(str(route_id), event_id)
+        logger.exception("Could not publish rescue request %s", event_id)
+        raise HTTPException(status_code=503, detail="Rescue request could not be published.")
+
+    await manager.broadcast({"type": "rescue.requested", "route_id": str(route_id), "event_id": event_id})
+    return JSONResponse(status_code=202, content={
+        "status": "requested", "route_id": str(route_id), "event_id": event_id,
+    })

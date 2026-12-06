@@ -69,7 +69,7 @@ await mountCustomerShell({
     async function loadFormOptions() {
       const [me, sellers] = await Promise.all([
         getMe({ redirectOnFailure: false }),
-        requestJson(`/api/users/${encodeURIComponent(userId)}/request/sellers`),
+        requestJson('/api/public/merchants'),
       ]);
       if (!me) return;
       if (!fields.recipient_name.value) fields.recipient_name.value = me.full_name || shellUser.full_name || '';

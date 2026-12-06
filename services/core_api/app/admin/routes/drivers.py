@@ -20,6 +20,7 @@ from db_models.models import (
     StopStatus,
     User,
     Vehicle,
+    Warehouse,
 )
 from services.core_api.app.admin.audit import write_audit
 from services.core_api.app.admin.common import _404, _409, _422
@@ -248,6 +249,7 @@ class DriverDetailOut(BaseModel):
     status: str
     account_active: bool
     vehicle: Optional[VehicleOut]
+    home_warehouse: Optional[dict[str, str]]
     created_at: datetime
     last_login_at: Optional[datetime]
     stats: DriverStatsOut
@@ -269,16 +271,17 @@ async def get_driver(
         raise _422("Invalid UUID.", "user_id")
 
     row = (await db.execute(
-        select(Driver, User, Vehicle)
+        select(Driver, User, Vehicle, Warehouse)
         .join(User, User.id == Driver.user_id)
         .outerjoin(Vehicle, Vehicle.id == Driver.vehicle_id)
+        .outerjoin(Warehouse, Warehouse.id == Driver.home_warehouse_id)
         .where(Driver.user_id == uid)
     )).first()
 
     if row is None:
         raise _404()
 
-    d, u, v = row
+    d, u, v, home_warehouse = row
 
     stats_row = (await db.execute(
         select(
@@ -359,6 +362,10 @@ async def get_driver(
             max_weight_kg=float(v.max_weight_kg),
             max_volume_m3=float(v.max_volume_m3),
         ) if v else None,
+        home_warehouse=(
+            {"id": str(home_warehouse.id), "code": home_warehouse.code, "name": home_warehouse.name}
+            if home_warehouse else None
+        ),
         created_at=d.created_at,
         last_login_at=u.last_login_at,
         stats=DriverStatsOut(
@@ -367,6 +374,67 @@ async def get_driver(
         ),
         active_route=active_route,
         recent_routes=recent_routes,
+    )
+
+
+class DriverHomeWarehouseBody(BaseModel):
+    home_warehouse_id: Optional[_uuid.UUID]
+
+    model_config = {"extra": "forbid"}
+
+
+class DriverHomeWarehouseOut(BaseModel):
+    user_id: str
+    home_warehouse_id: Optional[str]
+
+    model_config = {"extra": "forbid"}
+
+
+@router.patch("/drivers/{user_id}/home-warehouse", response_model=DriverHomeWarehouseOut)
+async def set_driver_home_warehouse(
+    request: Request,
+    body: DriverHomeWarehouseBody,
+    user_id: str = Path(...),
+    actor: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db_session),
+) -> DriverHomeWarehouseOut:
+    try:
+        uid = _uuid.UUID(user_id)
+    except ValueError:
+        raise _422("Invalid UUID.", "user_id")
+
+    driver = await db.scalar(select(Driver).where(Driver.user_id == uid).with_for_update())
+    if driver is None:
+        raise _404()
+    active_route = await db.scalar(select(Route.id).where(
+        Route.driver_id == uid,
+        Route.status.in_([RouteStatus.planned, RouteStatus.in_progress]),
+    ).limit(1))
+    if active_route is not None:
+        raise _409("A driver's home warehouse cannot change while they have an active route.", "driver_has_active_route")
+
+    if body.home_warehouse_id is not None:
+        warehouse = await db.scalar(select(Warehouse).where(
+            Warehouse.id == body.home_warehouse_id,
+            Warehouse.is_active.is_(True),
+        ))
+        if warehouse is None:
+            raise _422("Select an active warehouse.", "home_warehouse_id")
+
+    driver.home_warehouse_id = body.home_warehouse_id
+    driver.updated_at = datetime.now(timezone.utc)
+    user = await db.get(User, uid)
+    await write_audit(
+        db, actor=actor, action="driver.home_warehouse.update",
+        target_type="driver", target_id=uid,
+        target_label=user.full_name if user else str(uid),
+        ip=get_client_ip(request),
+        details={"home_warehouse_id": str(body.home_warehouse_id) if body.home_warehouse_id else None},
+    )
+    await db.commit()
+    return DriverHomeWarehouseOut(
+        user_id=str(uid),
+        home_warehouse_id=str(body.home_warehouse_id) if body.home_warehouse_id else None,
     )
 
 

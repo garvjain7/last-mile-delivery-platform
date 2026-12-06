@@ -11,11 +11,11 @@ from datetime import datetime
 import httpx
 from fastapi import HTTPException
 from geoalchemy2.elements import WKTElement
-from sqlalchemy import select
+from sqlalchemy import exists, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from db_models.models import Merchant, Order, OrderEvent, OrderStatus
+from db_models.models import Merchant, MerchantMember, Order, OrderEvent, OrderStatus, User, UserRole, UserRole_
 from services.core_api.app.config import config
 from streaming.client import add_to_stream
 from streaming.schemas.events import OrderCreatedEvent
@@ -102,11 +102,16 @@ async def create_order(
 
     try:
         async with db.begin():
-            merchant = await db.scalar(
-                select(Merchant).where(Merchant.id == seller_id, Merchant.is_active.is_(True))
+            eligible_member = exists(
+                select(1).select_from(MerchantMember)
+                .join(User, User.id == MerchantMember.user_id)
+                .join(UserRole_, (UserRole_.user_id == User.id) & (UserRole_.role == UserRole.merchant))
+                .where(MerchantMember.merchant_id == Merchant.id, User.is_active.is_(True))
             )
+            merchant = await db.scalar(select(Merchant).where(
+                Merchant.id == seller_id, Merchant.is_active.is_(True), eligible_member))
             if merchant is None:
-                raise HTTPException(status_code=422, detail="Seller is not available")
+                raise HTTPException(status_code=422, detail={"code": "MERCHANT_NOT_AVAILABLE", "detail": "Seller is not available."})
 
             if customer_id is not None and idempotency_key is not None:
                 existing = await db.scalar(select(Order).where(

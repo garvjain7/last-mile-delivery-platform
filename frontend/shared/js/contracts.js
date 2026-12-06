@@ -18,6 +18,9 @@ const DriverStatus = Object.freeze({
 const EventTypes = Object.freeze({
     ORDER_CREATED: 'order.created',
     ROUTE_PUBLISHED: 'route.published',
+    ROUTE_RESCUE_REQUESTED: 'route.rescue_requested',
+    DISPATCH_OPTIMIZE_REQUESTED: 'dispatch.optimize_requested',
+    ROUTE_STARTED: 'route.started',
     LOCATION_UPDATED: 'driver.location.updated',
     STOP_ARRIVED: 'stop.arrived',
     DELIVERY_COMPLETED: 'delivery.completed',

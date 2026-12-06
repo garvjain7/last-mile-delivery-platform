@@ -23,7 +23,10 @@ from services.core_api.app.admin.deps import require_admin
 from services.core_api.app.admin.security import csrf_check
 from services.core_api.app.admin.routes import activity, drivers, merchants, orders, overview, users, warehouses
 from services.core_api.app.panels import router as panels_router
-from services.core_api.app.admin.security import ADMIN_SECURITY_HEADERS
+from services.core_api.app.merchant.router import router as merchant_router
+from services.core_api.app.public.merchants import router as public_merchants_router
+from services.core_api.app.control_tower.router import router as control_tower_router
+from services.core_api.app.admin.security import ADMIN_SECURITY_HEADERS, fleet_manager_security_headers
 
 logger = logging.getLogger(__name__)
 
@@ -92,9 +95,10 @@ async def admin_security_headers_middleware(request: Request, call_next):
         path == panel_path or path.startswith(panel_path + "/")
         for panel_path in protected_panel_paths
     ):
-        for key, value in ADMIN_SECURITY_HEADERS.items():
+        security_headers = fleet_manager_security_headers() if path == "/fleet-manager" or path.startswith("/fleet-manager/") else ADMIN_SECURITY_HEADERS
+        for key, value in security_headers.items():
             response.headers[key] = value
-    if path == "/api/users" or path.startswith("/api/users/"):
+    if path == "/api/users" or path.startswith("/api/users/") or path.startswith("/api/control-tower/"):
         response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -123,6 +127,9 @@ app.include_router(tracking_router)
 app.include_router(auth_router, prefix="/auth", tags=["Auth"])
 app.include_router(orders_router, prefix="/orders", tags=["Orders"])
 app.include_router(customer_router)
+app.include_router(merchant_router)
+app.include_router(public_merchants_router)
+app.include_router(control_tower_router)
 app.include_router(staff_router, prefix="/staff", tags=["Staff"])
 admin_router = APIRouter(
     prefix="/api/admin",

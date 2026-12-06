@@ -49,9 +49,9 @@ These route dependencies are the current code contract. Do not infer authorizati
 
 ### Customer API and pages
 
-`/api/users/{user_id}/...` requires an active, unlocked customer whose ID matches the authenticated token and the URL. Mismatches, admins without the customer role, and unknown resources return `404`. Responses use `Cache-Control: no-store`. `GET /api/users/{user_id}` returns active/past/all counts and up to five recent active orders. `GET /api/users/{user_id}/orders` returns a filtered, cursor-paginated order list; filters are `tab` (`active`, `past`, `all`), `status`, `seller`, `q`, `from`, `to`, `cursor`, and `limit`. Its first page also includes counts and sellers. `GET /api/users/{user_id}/orders/{order_id}` returns the customer's order, seller, event history, and timeline. `GET /api/users/{user_id}/request/address?lat=&lng=` reverse-geocodes through configured Nominatim and returns `{address, lat, lng}`; `GET /api/users/{user_id}/request/sellers` lists active sellers.
+`/api/users/{user_id}/...` requires an active, unlocked customer whose ID matches the authenticated token and the URL. Mismatches, admins without the customer role, and unknown resources return `404`. Responses use `Cache-Control: no-store`. `GET /api/users/{user_id}` returns active/past/all counts and up to five recent active orders. `GET /api/users/{user_id}/orders` returns a filtered, cursor-paginated order list; filters are `tab` (`active`, `past`, `all`), `status`, `seller`, `q`, `from`, `to`, `cursor`, and `limit`. Its first page also includes counts and sellers. `GET /api/users/{user_id}/orders/{order_id}` returns the customer's order, seller, event history, and timeline. `GET /api/users/{user_id}/request/address?lat=&lng=` reverse-geocodes through configured Nominatim and returns `{address, lat, lng}`; `GET /api/users/{user_id}/request/sellers` lists active sellers that have at least one active merchant member with the merchant role.
 
-`POST /api/users/{user_id}/request` accepts seller, recipient name/phone, delivery address, weight/volume, and an optional paired delivery window. It requires `Idempotency-Key`, is limited to 10 requests per hour per customer, and returns 201 for a new order or 200 for an idempotent replay. The customer identity comes from the authenticated user, never the request body. Creation geocodes before the transaction, then writes a `placed` order with `warehouse_id = null` and its initial event atomically; after commit it publishes `order.created`. Warehouse assignment belongs to the later merchant handoff, which is not implemented. `POST /api/users/{user_id}/orders/claim` claims an unclaimed order by tracking code and recipient phone, is limited to five attempts per 10 minutes, and uses the CSRF dependency.
+`POST /api/users/{user_id}/request` accepts seller, recipient name/phone, delivery address, weight/volume, and an optional paired delivery window. It requires `Idempotency-Key`, is limited to 10 requests per hour per customer, and returns 201 for a new order or 200 for an idempotent replay. The customer identity comes from the authenticated user, never the request body. Creation geocodes before the transaction, then writes a `placed` order with `warehouse_id = null` and its initial event atomically; after commit it publishes `order.created`. Warehouse assignment occurs during the merchant's later handoff. `POST /api/users/{user_id}/orders/claim` claims an unclaimed order by tracking code and recipient phone, is limited to five attempts per 10 minutes, and uses the CSRF dependency.
 
 Customer HTML routes are `/users/{user_id}` (overview), `/users/{user_id}/orders` (list), `/users/{user_id}/orders/{order_id}` (detail), and `/users/{user_id}/request` (request form). Each file is separately served through the customer gate; assets under `/users/assets/*` are also gated. The request page renders seller selection, recipient and parcel fields, optional delivery windows, draft persistence, location-based address lookup, validation, and submission in its JavaScript module.
 
@@ -93,6 +93,7 @@ All entries below use the `/api/admin` prefix. The parent router applies `requir
 | POST | `/api/admin/warehouses/{warehouse_id}/reactivate` | Reactivate a warehouse. |
 | POST | `/api/admin/warehouses/{warehouse_id}/staff` | Assign warehouse staff. |
 | DELETE | `/api/admin/warehouses/{warehouse_id}/staff/{user_id}` | Remove warehouse staff assignment. |
+| PATCH | `/api/admin/drivers/{user_id}/home-warehouse` | Admin assigns or clears the driver's active home warehouse; assignment is blocked while the driver has an active route. |
 | GET | `/api/admin/orders` | Cursor-paginated order search with filters. |
 | GET | `/api/admin/orders/counts` | Order counts. |
 | GET | `/api/admin/orders/{tracking_token}` | Order detail by tracking token. |
@@ -113,12 +114,22 @@ Admin page URLs are `GET /admin`, `/admin/drivers`, `/admin/users`, `/admin/merc
 
 | Method | Path | Access | Current behavior |
 | --- | --- | --- | --- |
-| WebSocket | `/ws/fleet` | WebSocket client | Fleet update channel is declared; telemetry consumption/broadcast is incomplete. |
-| POST | `/rescue/{vehicle_id}` | HTTP client | **Stub:** returns `{"vehicle_id":"...","status":"rescue_triggered"}`. It does not publish a stream event or acquire a duplicate-request lock. |
+| WebSocket | `/api/control-tower/ws/fleet` | `fleet_manager`, `dispatcher`, or `admin` access-token cookie | Same-origin Core API proxy to Control Tower's internal `/ws/fleet`; sends an initial `snapshot`, then driver, route, stale-state, progress, completion, rescue, and dispatch-result deltas. |
+| POST | `/rescue/{route_id}` | `dispatcher` or `admin` access-token cookie + same-origin request | Acquires a 60-second Redis duplicate-request lock for an active route and publishes `route.rescue_requested` to `route_stream`; returns `202`, `404` for inactive routes, or `409` when a request is already pending. Fleet managers are read-only. |
 | GET | `/health/live` | Public | Process liveness. |
-| GET | `/health/ready` | Public | Currently returns a static ready response; Redis is not checked yet. |
+| GET | `/health/ready` | Public | Checks Redis and reports readiness of both stream consumers and the stale-state monitor. |
 
-In the unified app, Control Tower is mounted at `/control-tower`, so these paths are prefixed with `/control-tower` there.
+The Fleet Manager page is served by Core API at `/fleet-manager` and the Dispatcher page at `/dispatcher`; both use the same login and access-token cookie. Browser WebSocket and rescue traffic stays on Core API origin; Core API forwards the short-lived cookie server-to-server to the Control Tower service configured through `CONTROL_TOWER_WS_URL`. `websockets==12.0` is required by Core API for the WebSocket proxy. Control Tower reads and writes Redis only; it does not access Postgres.
+
+`route_stream` is the shared route contract. `route.published` carries a monotonically increasing route `version`, `vehicle_id`, `vehicle_registration`, `driver_id`, `driver_name`, and ordered remaining `stops` (`order_id`, `sequence`, `lat`, `lng`, optional `eta`). Rescue requests use the `event_type: route.rescue_requested` envelope on that stream. Control Tower consumes valid route snapshots and all driver telemetry, storing hot state in Redis hashes and broadcasting WebSocket deltas. Routing Worker handles dispatcher optimization and route rescue/re-planning. Terminal delivery-event persistence is not implemented because the authoritative attempt and idempotency schema is absent.
+
+Core API owns `GET /api/control-tower/snapshot`, the authenticated, read-only Postgres projection used by the Fleet Manager dashboard. It supports fleet_manager/dispatcher/admin roles; non-admin users are scoped through `warehouse_staff`. The response contains warehouse order counts, the driver/vehicle roster, active route stops and capacities, dispatch queue, order-status totals, and deliveries today in the configured business timezone. It returns no recipient contact/address data. Control Tower merges this durable snapshot with Redis live state in the browser; it does not query Postgres.
+
+`POST /api/control-tower/dispatch/optimize` is dispatcher/admin-only. It validates a pending warehouse order batch, active vehicles with available drivers whose `home_warehouse_id` matches the selected warehouse, warehouse scope, and an explicit timezone-aware shift window, then publishes `dispatch.optimize_requested` to `orders_stream`; it does not write routes. Routing Worker repeats these eligibility checks, uses OSRM driving duration/distance matrices and VROOM multidimensional weight/volume capacity and order time windows. Weight and volume are converted from persisted kg/m³ to conservative integer grams/cm³ for VROOM. Each stop currently receives 180 seconds of service time, configurable through `DEFAULT_STOP_SERVICE_SECONDS`; this is an initial planning estimate for doorstep handoff and should be calibrated from observed delivery durations. The worker persists route/stop/order changes, then publishes `route.published` and a `dispatch.optimize_completed` result. Unassigned orders remain pending and are listed in that result. Since `vehicles` has no per-type routing-profile mapping, the current optimizer uses the configured OSRM driving profile (`car`) for every vehicle and uses vehicle type only as VROOM descriptive metadata. Existing drivers remain unassigned in the additive schema migration; administrators must assign an active home warehouse before they can be selected for dispatch.
+
+`POST /api/control-tower/rescue/{route_id}` is a same-origin Core API proxy to Control Tower. The rescue action is exposed only to dispatcher/admin; fleet managers have read-only views. The dispatcher supplies the remaining shift end. Control Tower acquires a Redis duplicate-request lock, then Routing Worker uses the current driver GPS point and the affected route's remaining pending stops to replan with OSRM/VROOM, ending at the route warehouse. If Redis marks the next pending order as arrived, the worker pins it at the front of the route and optimizes only later stops; its parcel dimensions are reserved against capacity until that stop is delivered. Inconsistent arrived-stop or route state is rejected. A successful rescue transaction increments the route version and publishes `route.published`; failed/stale rescues emit `route.rescue_failed` so Control Tower can release its lock and notify the dispatcher. A fresh driver location is required. If publication fails after the transaction commits, the command remains pending; redelivery reconstructs the committed route snapshot by version. Rescue uses the same conservative grams/cm³ capacity conversion, order time windows, and configured 180-second default stop service time as initial dispatch.
+
+The current schema has no `processed_event` or `delivery_attempt` table. Routing Worker's terminal-event consumer is intentionally not started until those authoritative DDL contracts exist. Likewise, merchant `sent` and warehouse-received `pending` remain distinct statuses; the schema has no warehouse-staff role and the repository has no receipt endpoint yet. These lifecycle steps are not implied by route optimization.
 
 ## 3. Driver Gateway API
 
@@ -146,10 +157,37 @@ These routes belong to `services/app.py`, not to the service-local APIs.
 
 The architecture intends the following flow; these are implementation targets, not a promise that current endpoints complete the work:
 
-1. **Implemented:** `POST /orders/` and `POST /api/users/{user_id}/request` validate order data, geocode the delivery address, persist a `placed` order with no warehouse and its initial `order_events` row, then publish `order.created` to `orders_stream`. The merchant handoff later selects a warehouse; its eligibility policy remains unresolved. The end-to-end lifecycle in `docs/end-to-end-system-flow.md` is authoritative for stage ordering.
-2. Routing Worker consumes orders through a Redis consumer group, obtains travel costs from OSRM, sends routing/capacity/time-window input to VROOM, persists routes and stops, publishes route updates, and acknowledges an order only after its database write commits.
+1. `POST /orders/` and `POST /api/users/{user_id}/request` validate order data, geocode the delivery address, persist a `placed` order with no warehouse and its initial `order_events` row, then publish `order.created` to `orders_stream`. The merchant handoff selects the nearest active warehouse by customer drop-off location and publishes `order.sent`; the Routing Worker consumer must process that handoff before route planning.
+2. The intended merchant handoff flow requires Routing Worker to consume `order.sent`, record warehouse receipt, and make eligible orders available to dispatch. This step is not implemented: the current `orders_stream` consumer acknowledges non-dispatch events without advancing their order state. Dispatcher-selected batches are a separate working path: the worker obtains travel costs from OSRM, sends capacity/time-window input to VROOM, persists routes/stops/order transitions, publishes route updates, and acknowledges the dispatch command after database commit and publication.
 3. Driver Gateway authenticates the driver and publishes validated location, arrival, completion, failure, and `route.started` events to `driver_events_stream`. `route.published` includes `driver_name` and `vehicle_registration`. A failed delivery leaves the order at `attempt_failed` until a dispatcher manually re-queues it.
 4. Control Tower consumes live driver events into Redis Hash state and broadcasts changed state to `/ws/fleet` clients. Rescue requests should ask Routing Worker to re-solve only the affected vehicle's remaining stops.
 5. Routing Worker persists terminal delivery attempts and order state with `processed_event` idempotency before acknowledging terminal events.
 
 Shared status and event enum definitions are in `db_models/models.py` and `streaming/schemas/`; `schema.sql` is authoritative for database types and constraints.
+
+## 6. Merchant portal
+
+The merchant portal uses the same Core API access-token cookie and login redirect as other role panels. Merchant identity is resolved from `merchant_members`; clients never send a merchant ID. Mutations require the same Origin/Referer and JSON checks used by Admin APIs.
+
+| Method | Path | Behavior |
+| --- | --- | --- |
+| GET | `/api/merchant/me` | Current merchant user and company context. |
+| GET/PATCH | `/api/merchant/company` | Read contact profile; owners may update contact email/phone only. |
+| GET | `/api/merchant/dashboard` | Counts scoped to the current merchant. |
+| GET | `/api/merchant/orders` | Merchant-scoped, keyset-paginated orders; supports comma-separated status, exact tracking token or recipient prefix, and time bounds. |
+| GET | `/api/merchant/orders/{order_id}` | Merchant-scoped order detail and status timeline. |
+| POST | `/api/merchant/orders/{order_id}/send` | Confirms parcel dimensions, chooses the nearest active warehouse by PostGIS geography KNN, records `placed → sent` and publishes `order.sent`. |
+| POST | `/api/merchant/orders/{order_id}/reject` | Requires a reason and records `placed → cancelled`. |
+| POST | `/api/merchant/orders/bulk-send` | Sends up to 50 orders sequentially with independent per-order outcomes. |
+| POST | `/api/merchant/orders/labels` | Returns printable label data only for sent orders; other requested IDs are reported as skipped. |
+| GET | `/api/merchant/notifications` | Current user's merchant notifications. |
+| GET | `/api/merchant/notifications/unread-count` | Current user's unread count. |
+| POST | `/api/merchant/notifications/read` | Marks selected or all current-user notifications read. |
+| GET | `/api/merchant/team` | Lists users scoped to the current merchant. |
+| POST/PATCH/DELETE | `/api/merchant/team...` | Owner-only member invite, role update, and deactivation. Invites use shared password-reset token flows. |
+| POST | `/api/merchant/team/{user_id}/setup-link` | Owner-only one-time setup-link regeneration. |
+| GET | `/api/public/merchants` | Active merchant directory for customer order creation; prefix search, 60-second cache, 60 requests/minute/IP. |
+
+`order.sent` is a Core API handoff event carrying the selected warehouse, delivery point, delivery window and confirmed parcel dimensions. Routing Worker does not yet process this handoff or progress warehouse receipt to `pending`; its consumer currently acknowledges non-dispatch events and only runs explicitly selected dispatcher batches. The merchant API does not write to Postgres from Control Tower or Driver Gateway.
+
+All merchant reads are scoped through the authenticated user's unique merchant membership; clients do not provide a merchant ID. Every merchant API route enforces active user/company checks. Owners alone may edit company contact details or mutate team membership. Order events create in-app notifications transactionally through the Postgres trigger. Labels are generated in the browser from the API's absolute tracking URL using a committed MIT QR library.
