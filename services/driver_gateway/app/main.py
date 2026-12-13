@@ -1,33 +1,34 @@
 # THE SECURE DMZ EDGE — COMPLETELY DECOUPLED FROM POSTGRES
 # FastAPI application entrypoint for Driver Gateway service.
 
-from pathlib import Path
+import asyncio
+import logging
+from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
-from fastapi.responses import FileResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import RedirectResponse
+from services.driver_gateway.app.config import config
 from services.driver_gateway.app.ingestion.router import router as ingestion_router
+from services.driver_gateway.app.storage.minio_client import storage
+from streaming.client import get_redis_client
 
-app = FastAPI(title="Driver Gateway API", version="1.0.0")
-FRONTEND_DIR = Path(__file__).resolve().parents[3] / "frontend"
-app.mount(
-    "/static/shared/js",
-    StaticFiles(directory=FRONTEND_DIR / "shared" / "js"),
-    name="shared-js",
-)
-for asset_type in ("css", "js"):
-    app.mount(
-        f"/static/driver-app/{asset_type}",
-        StaticFiles(directory=FRONTEND_DIR / "driver-app" / asset_type),
-        name=f"driver-app-{asset_type}",
-    )
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    try:
+        yield
+    finally:
+        await asyncio.to_thread(storage.close)
 
 
+app = FastAPI(title="Driver Gateway API", version="1.0.0", lifespan=lifespan)
 @app.get("/", include_in_schema=False)
 async def driver_app_page():
-    return FileResponse(FRONTEND_DIR / "driver-app" / "index.html")
+    if not config.core_api_url:
+        raise HTTPException(status_code=503, detail="Unified login is not configured.")
+    return RedirectResponse(f"{config.core_api_url.rstrip('/')}/login", status_code=307)
 
 app.include_router(ingestion_router, prefix="/driver", tags=["Driver Ingestion"])
+logger = logging.getLogger(__name__)
 
 @app.get("/health/live")
 async def health_live():
@@ -37,5 +38,11 @@ async def health_live():
 @app.get("/health/ready")
 async def health_ready():
     """Readiness probe checking Redis and MinIO connectivity (no Postgres access)."""
-    # TODO: Check Redis and MinIO storage connection health
-    return {"status": "ready"}
+    redis = await get_redis_client()
+    try:
+        await redis.ping()
+        await asyncio.wait_for(asyncio.to_thread(storage.client.list_buckets), timeout=18)
+    except Exception as exc:
+        logger.warning("Driver Gateway dependency check failed: %s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Driver Gateway dependencies are unavailable.") from exc
+    return {"status": "ready", "redis": "ready", "object_storage": "ready"}

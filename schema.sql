@@ -46,6 +46,8 @@ CREATE TYPE failure_reason AS ENUM (
     'recipient_unavailable', 'wrong_address', 'refused', 'other'
 );
 
+CREATE TYPE attempt_outcome AS ENUM ('delivered', 'failed');
+
 -- =====================================================================
 -- 3. TABLES
 -- =====================================================================
@@ -221,6 +223,8 @@ CREATE TABLE route_stops (
 
     arrived_at          timestamptz,
     completed_at        timestamptz,
+    planned_distance_m  integer CHECK (planned_distance_m >= 0),
+    failure_notes       text,
 
     created_at          timestamptz NOT NULL DEFAULT now(),
     updated_at          timestamptz NOT NULL DEFAULT now(),
@@ -249,6 +253,70 @@ CREATE TABLE order_events (
     occurred_at    timestamptz  NOT NULL DEFAULT now(),
     CHECK (from_status IS DISTINCT FROM to_status),
     CHECK (reason_code IS DISTINCT FROM 'other' OR note IS NOT NULL)
+);
+
+-- Driver execution records. OTP values deliberately stay in Redis, never here.
+CREATE TABLE delivery_attempts (
+    id              uuid PRIMARY KEY DEFAULT uuid_generate_v4(),
+    order_id        uuid NOT NULL REFERENCES orders(id),
+    route_stop_id   uuid NOT NULL REFERENCES route_stops(id),
+    driver_id       uuid NOT NULL REFERENCES drivers(user_id),
+    outcome         attempt_outcome NOT NULL,
+    failure_reason  failure_reason,
+    pod_photo_url   text,
+    client_event_id uuid NOT NULL UNIQUE,
+    occurred_at     timestamptz NOT NULL,
+    created_at      timestamptz NOT NULL DEFAULT now(),
+    CHECK ((outcome = 'failed') = (failure_reason IS NOT NULL))
+);
+
+CREATE TABLE delivery_proof (
+    id            uuid PRIMARY KEY DEFAULT uuid_generate_v4(),
+    route_id      uuid NOT NULL REFERENCES routes(id) ON DELETE CASCADE,
+    order_id      uuid NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+    driver_id     uuid NOT NULL REFERENCES drivers(user_id) ON DELETE CASCADE,
+    proof_type    text NOT NULL CHECK (proof_type IN ('photo', 'signature', 'recipient_name')),
+    proof_url     text,
+    notes         text,
+    captured_at   timestamptz NOT NULL DEFAULT now(),
+    route_stop_id uuid REFERENCES route_stops(id) ON DELETE CASCADE,
+    object_key    text
+);
+
+CREATE TABLE package_scans (
+    id            uuid PRIMARY KEY DEFAULT uuid_generate_v4(),
+    route_id      uuid NOT NULL REFERENCES routes(id) ON DELETE CASCADE,
+    order_id      uuid NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+    driver_id     uuid NOT NULL REFERENCES drivers(user_id) ON DELETE CASCADE,
+    stage         text NOT NULL CHECK (stage IN ('pickup', 'stop')),
+    tracking_token text NOT NULL,
+    is_valid      boolean NOT NULL DEFAULT true,
+    scanned_at    timestamptz NOT NULL DEFAULT now(),
+    route_stop_id uuid REFERENCES route_stops(id) ON DELETE CASCADE,
+    event_type    text NOT NULL DEFAULT 'package.scanned'
+                  CHECK (event_type IN ('package.scanned', 'pickup.confirmed'))
+);
+
+CREATE TABLE processed_events (
+    event_id      uuid PRIMARY KEY,
+    event_type    text NOT NULL,
+    processed_at  timestamptz NOT NULL DEFAULT now(),
+    driver_id     uuid REFERENCES drivers(user_id),
+    route_id      uuid REFERENCES routes(id),
+    route_stop_id uuid REFERENCES route_stops(id),
+    status        text CHECK (status IN ('committed', 'rejected')),
+    reject_reason text
+);
+
+CREATE TABLE delivery_exceptions (
+    id             uuid PRIMARY KEY DEFAULT uuid_generate_v4(),
+    route_id       uuid NOT NULL REFERENCES routes(id) ON DELETE CASCADE,
+    order_id       uuid NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+    driver_id      uuid NOT NULL REFERENCES drivers(user_id) ON DELETE CASCADE,
+    failure_reason failure_reason,
+    notes          text,
+    return_to_hub  boolean NOT NULL DEFAULT false,
+    created_at     timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE TABLE notifications (
@@ -333,6 +401,11 @@ CREATE INDEX idx_route_stops_order
 
 CREATE INDEX idx_route_stops_planned_location
     ON route_stops USING GIST (planned_location);
+
+CREATE INDEX idx_delivery_proof_order_captured
+    ON delivery_proof (order_id, captured_at DESC);
+CREATE INDEX idx_package_scans_route_stop_scanned
+    ON package_scans (route_stop_id, scanned_at DESC);
 
 CREATE INDEX idx_order_events_order
     ON order_events (order_id, occurred_at, id);

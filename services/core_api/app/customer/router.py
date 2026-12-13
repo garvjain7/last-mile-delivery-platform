@@ -21,6 +21,8 @@ from services.core_api.app.database.connection import get_db_session
 from services.core_api.app.orders.timeline import STATUS_LABELS, build_timeline
 from services.core_api.app.orders.router import CreateOrderRequest, _response
 from services.core_api.app.orders.service import create_order, reverse_geocode
+from services.core_api.app.orders.verification import get_delivery_verification
+from services.core_api.app.orders.delivery_email import send_delivery_code
 
 router = APIRouter(prefix="/api/users", tags=["Customer"])
 _TERMINAL_STATUSES = {OrderStatus.delivered, OrderStatus.returned, OrderStatus.cancelled}
@@ -227,6 +229,10 @@ async def get_customer_order(
     if order is None:
         raise HTTPException(status_code=404, detail="Not found")
     events = sorted(order.events, key=lambda event: (event.occurred_at, event.id))
+    verification = await get_delivery_verification(str(order.id))
+    delivery_otp = None
+    if verification and verification.get("customer_id") == str(customer.id) and verification.get("status") != "completed":
+        delivery_otp = verification.get("code")
     return {
         "id": str(order.id),
         "merchant_id": str(order.merchant_id),
@@ -241,6 +247,7 @@ async def get_customer_order(
         "weight_kg": order.weight_kg,
         "volume_m3": order.volume_m3,
         "tracking_token": order.tracking_token,
+        "delivery_otp": delivery_otp,
         "seller": {"id": str(order.merchant.id), "name": order.merchant.name},
         "created_at": order.created_at,
         "updated_at": order.updated_at,
@@ -312,7 +319,16 @@ async def submit_customer_order(
         window_latest=payload.window_latest,
     )
     response.status_code = status.HTTP_201_CREATED if created else status.HTTP_200_OK
-    return _response(order, created)
+    result = _response(order, created)
+    verification = await get_delivery_verification(str(order.id))
+    if verification and verification.get("customer_id") == str(customer.id) and verification.get("status") != "completed":
+        result["delivery_otp"] = verification["code"]
+        if created and customer.email:
+            sent = await send_delivery_code(
+                str(customer.email), order.recipient_name, verification["code"], order.tracking_token,
+            )
+            result["delivery_code_sent_by_email"] = sent
+    return result
 
 
 @router.post("/{user_id}/orders/claim", dependencies=[Depends(csrf_check)])

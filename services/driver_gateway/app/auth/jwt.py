@@ -15,7 +15,7 @@ async def verify_driver_jwt(token: str) -> Optional[Dict[str, Any]]:
         claims = jwt.decode(
             token,
             config.jwt_secret_key,
-            algorithms=["HS256"],
+            algorithms=[config.jwt_algorithm],
         )
     except JWTError:
         return None

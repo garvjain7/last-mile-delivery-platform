@@ -106,5 +106,3 @@ class ReadNotificationsBody(BaseModel):
         if self.all == (self.ids is not None):
             raise ValueError("Provide ids or all=true")
         return self
-
-\n

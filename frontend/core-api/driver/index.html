@@ -4,14 +4,32 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex">
-  <title>Driver</title>
+  <meta name="theme-color" content="#172b4d">
+  <title>Driver workspace</title>
   <link rel="stylesheet" href="/driver/assets/css/panel.css">
 </head>
 <body>
-  <main class="panel">
-    <h1>Driver panel</h1>
-    <p>This section is being set up.</p>
-  </main>
+  <div class="app-shell">
+    <header class="topbar">
+      <a class="brand" href="/driver"><span class="brand-mark">LM</span><span>LastMile <small>DRIVER</small></span></a>
+      <div class="top-actions"><span id="connection-state" class="connection"><i></i> Connecting</span><button id="refresh-button" class="icon-button" type="button" aria-label="Refresh dashboard">↻</button><button id="logout-button" class="text-button" type="button">Sign out</button></div>
+    </header>
+    <main>
+      <section class="welcome-row"><div><p class="eyebrow">DRIVER WORKSPACE</p><h1 id="welcome-title">Your day, in motion.</h1><p id="welcome-subtitle" class="muted">Routes and delivery updates appear here.</p></div><div class="welcome-actions"><button id="availability-button" class="button secondary" type="button">Set availability</button><button id="location-button" class="button secondary" type="button">Enable GPS</button></div></section>
+      <div id="global-message" class="message" role="status" hidden></div>
+      <nav class="tabs" aria-label="Driver workspace sections">
+        <button class="tab active" data-tab="overview" type="button">Overview</button>
+        <button class="tab" data-tab="route" type="button">My route <span id="route-tab-count" class="tab-count">0</span></button>
+        <button class="tab" data-tab="history" type="button">History</button>
+        <button class="tab" data-tab="vehicle" type="button">Vehicle</button>
+      </nav>
+      <section id="view-overview" class="view active"></section>
+      <section id="view-route" class="view"></section>
+      <section id="view-history" class="view"></section>
+      <section id="view-vehicle" class="view"></section>
+    </main>
+    <footer><span>Driver operations</span><span id="last-updated">Waiting for first refresh</span></footer>
+  </div>
   <script src="/driver/assets/js/panel.js" defer></script>
 </body>
 </html>

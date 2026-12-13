@@ -59,5 +59,3 @@ async def require_owner(ctx: MerchantContext = Depends(require_merchant_member))
     if ctx.member_role != "owner":
         raise HTTPException(status_code=403, detail={"code": "OWNER_REQUIRED", "detail": "Merchant owner access is required."})
     return ctx
-
-\n

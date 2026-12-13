@@ -1,9 +1,11 @@
 # Hard definitions of order_stream, route_stream, driver_stream
 # Strict Pydantic event envelope definitions per Redis Stream.
 
+import json
 from datetime import datetime
 from typing import Optional, List, Dict, Any, Literal
-from pydantic import BaseModel, Field, field_validator
+from uuid import UUID
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 class OrderCreatedEvent(BaseModel):
     """Event envelope for a newly placed order before warehouse handoff."""
@@ -131,20 +133,83 @@ class DriverTelemetryEvent(BaseModel):
     """Event envelope for driver_events_stream (location updates, arrivals, completed, failed)."""
     event_id: str
     driver_id: str
-    event_type: str  # e.g., 'driver.location.updated', 'stop.arrived', 'delivery.completed', 'delivery.failed'
-    latitude: float
-    longitude: float
+    model_config = ConfigDict(extra="forbid")
+
+    event_type: Literal["driver.location.updated", "stop.arrived", "delivery.completed", "delivery.failed"]
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
     current_route_id: Optional[str] = None
     order_id: Optional[str] = None
     pod_photo_url: Optional[str] = None
     failure_reason: Optional[str] = None
+    failure_notes: Optional[str] = Field(default=None, max_length=500)
+    return_to_hub: bool = False
     timestamp: str
+
+    @model_validator(mode="after")
+    def validate_context(self):
+        if self.event_type != "driver.location.updated" and self.current_route_id is None:
+            raise ValueError("current_route_id is required for route events.")
+        if self.event_type in {"stop.arrived", "delivery.completed", "delivery.failed"} and self.order_id is None:
+            raise ValueError("order_id is required for stop events.")
+        if self.event_type == "delivery.failed" and self.failure_reason not in {"recipient_unavailable", "wrong_address", "refused", "other"}:
+            raise ValueError("A valid failure_reason is required for failed deliveries.")
+        if self.event_type != "delivery.failed" and (self.failure_reason is not None or self.failure_notes or self.return_to_hub):
+            raise ValueError("Failure details are only valid for failed deliveries.")
+        return self
 
 
 class DriverRouteStartedEvent(BaseModel):
     """Event envelope for a driver starting an assigned route."""
-    event_id: str
-    route_id: str
-    driver_id: str
-    event_type: str = "route.started"
+    model_config = ConfigDict(extra="forbid")
+
+    event_id: UUID
+    route_id: UUID
+    driver_id: UUID
+    event_type: Literal["route.started"] = "route.started"
+    timestamp: str
+
+
+class DriverPickupConfirmedEvent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    event_id: UUID
+    driver_id: UUID
+    event_type: Literal["pickup.confirmed"] = "pickup.confirmed"
+    route_id: UUID
+    scanned_order_ids: List[UUID] = Field(min_length=1)
+    timestamp: str
+
+    @field_validator("scanned_order_ids", mode="before")
+    @classmethod
+    def decode_order_ids(cls, value):
+        if isinstance(value, str):
+            try:
+                return json.loads(value)
+            except json.JSONDecodeError as exc:
+                raise ValueError("scanned_order_ids must be valid JSON in the stream.") from exc
+        return value
+
+
+class DriverOtpVerifiedEvent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    event_id: UUID
+    driver_id: UUID
+    event_type: Literal["delivery.otp_verified"] = "delivery.otp_verified"
+    route_id: UUID
+    order_id: UUID
+    timestamp: str
+
+
+class DriverEvidenceCapturedEvent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    event_id: UUID
+    driver_id: UUID
+    event_type: Literal["pod.captured"] = "pod.captured"
+    route_id: UUID
+    order_id: UUID
+    object_key: str = Field(min_length=1, max_length=500)
+    evidence_type: Literal["photo"] = "photo"
     timestamp: str

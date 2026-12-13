@@ -26,6 +26,7 @@ from services.core_api.app.panels import router as panels_router
 from services.core_api.app.merchant.router import router as merchant_router
 from services.core_api.app.public.merchants import router as public_merchants_router
 from services.core_api.app.control_tower.router import router as control_tower_router
+from services.core_api.app.driver.router import router as driver_router
 from services.core_api.app.admin.security import ADMIN_SECURITY_HEADERS, fleet_manager_security_headers
 
 logger = logging.getLogger(__name__)
@@ -43,7 +44,11 @@ async def lifespan(_: FastAPI):
         await connection.execute(text("SELECT 1"))
         query_ms = (perf_counter() - query_started) * 1000
     logger.info("Postgres startup check connected in %.2f ms; SELECT 1 took %.2f ms", connect_ms, query_ms)
-    yield
+    try:
+        yield
+    finally:
+        from services.core_api.app.driver.router import close_gateway_client
+        await close_gateway_client()
 
 
 app = FastAPI(title="Core API Service", version="1.0.0", lifespan=lifespan)
@@ -130,6 +135,7 @@ app.include_router(customer_router)
 app.include_router(merchant_router)
 app.include_router(public_merchants_router)
 app.include_router(control_tower_router)
+app.include_router(driver_router)
 app.include_router(staff_router, prefix="/staff", tags=["Staff"])
 admin_router = APIRouter(
     prefix="/api/admin",

@@ -102,6 +102,22 @@ class FleetStateManager:
                 "current_route_id": route_id, "status": "on_route",
                 "route_status": "in_progress", "stale": False}
 
+    async def apply_driver_checkpoint(self, event: dict[str, Any]) -> dict[str, Any]:
+        """Store pickup and proof checkpoints and return a live dashboard delta."""
+        event_type = str(event["event_type"])
+        route_id = str(event["route_id"])
+        order_id = str(event["order_id"])
+        if event_type == "pickup.confirmed":
+            await self.redis.hset(ROUTE_KEY.format(route_id=route_id), mapping={"pickup_confirmed": "true"})
+        elif event_type == "pod.captured":
+            proof_key = f"fleet:route:{route_id}:proof:{order_id}"
+            await self.redis.sadd(proof_key, str(event["event_id"]))
+            await self.redis.expire(proof_key, DRIVER_HASH_TTL_SECONDS)
+        return {
+            "type": event_type, "route_id": route_id, "order_id": order_id,
+            "driver_id": str(event["driver_id"]), "event_id": str(event["event_id"]),
+        }
+
     async def apply_terminal(self, event: dict[str, Any], outcome: str) -> dict[str, Any] | None:
         route_id = str(event.get("current_route_id") or "")
         driver_id = str(event.get("driver_id") or "")

@@ -59,6 +59,27 @@ await mountCustomerShell({
       });
       codeRow.append(code, copy);
       summary.append(header, codeRow);
+      if (order.delivery_otp) {
+        const verification = document.createElement('div');
+        verification.className = 'delivery-otp';
+        const prompt = document.createElement('div');
+        prompt.append(Object.assign(document.createElement('strong'), { textContent: 'Delivery confirmation code' }));
+        const help = document.createElement('p');
+        help.textContent = 'Share this fixed code with your driver when your parcel arrives. It remains available in this order until delivery is complete.';
+        const value = document.createElement('code');
+        value.textContent = order.delivery_otp;
+        const copyOtp = document.createElement('button');
+        copyOtp.type = 'button';
+        copyOtp.className = 'secondary-button';
+        copyOtp.textContent = 'Copy code';
+        copyOtp.addEventListener('click', async () => {
+          try { await navigator.clipboard.writeText(order.delivery_otp); copyOtp.textContent = 'Copied'; }
+          catch { copyOtp.textContent = order.delivery_otp; }
+          setTimeout(() => { copyOtp.textContent = 'Copy code'; }, 1500);
+        });
+        verification.append(prompt, help, value, copyOtp);
+        summary.append(verification);
+      }
       root.append(summary);
 
       const timelineCard = document.createElement('section');

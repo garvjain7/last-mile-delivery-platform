@@ -66,6 +66,12 @@ async def _process_event(redis_client, fields: dict[str, str]) -> list[dict]:
             raise ValueError("route-start event missing driver_id or route_id")
         return [await state.apply_route_started(driver_id, route_id)]
 
+    if event_type in {"pickup.confirmed", "delivery.otp_verified", "pod.captured"}:
+        route_id = fields.get("route_id") or fields.get("current_route_id")
+        if not driver_id or not route_id or not fields.get("order_id"):
+            raise ValueError(f"{event_type} event is missing route or order identity")
+        return [await state.apply_driver_checkpoint({**fields, "route_id": route_id})]
+
     if event_type in {"delivery.completed", "delivery.failed"}:
         if not driver_id or not fields.get("order_id"):
             raise ValueError("terminal event missing driver_id or order_id")

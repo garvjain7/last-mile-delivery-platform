@@ -41,6 +41,9 @@ class CoreAPIConfig(BaseModel):
     # --- Internal Control Tower endpoints; browser traffic stays same-origin ---
     control_tower_ws_url: str = os.getenv("CONTROL_TOWER_WS_URL", "")
     control_tower_api_url: str = os.getenv("CONTROL_TOWER_API_URL", "")
+    # Driver browser traffic remains same-origin; Core API forwards event/POD
+    # requests to the database-free Gateway with the unified session cookie.
+    driver_gateway_url: str = os.getenv("DRIVER_GATEWAY_URL", "")
 
     # --- Admin operations ---
     app_timezone: str = os.getenv("APP_TIMEZONE", "Asia/Kolkata")

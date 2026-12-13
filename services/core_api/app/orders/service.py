@@ -19,6 +19,7 @@ from db_models.models import Merchant, MerchantMember, Order, OrderEvent, OrderS
 from services.core_api.app.config import config
 from streaming.client import add_to_stream
 from streaming.schemas.events import OrderCreatedEvent
+from services.core_api.app.orders.verification import create_delivery_verification, clear_delivery_verification
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +101,7 @@ async def create_order(
     if db.in_transaction():
         await db.rollback()
 
+    verification_order_id: uuid.UUID | None = None
     try:
         async with db.begin():
             eligible_member = exists(
@@ -147,8 +149,15 @@ async def create_order(
                 to_status=OrderStatus.placed,
                 actor_user_id=customer_id,
             ))
+            verification_order_id = order.id
+            await create_delivery_verification(order)
         created = True
     except IntegrityError as exc:
+        if verification_order_id is not None:
+            try:
+                await clear_delivery_verification(str(verification_order_id))
+            except Exception:
+                logger.exception("Could not clean up Redis verification state for rolled-back order %s", verification_order_id)
         if customer_id is None or idempotency_key is None:
             raise
         constraint_name = getattr(exc.orig, "constraint_name", None) or getattr(
@@ -164,6 +173,13 @@ async def create_order(
         if existing is None:
             raise
         return existing, False
+    except Exception:
+        if verification_order_id is not None:
+            try:
+                await clear_delivery_verification(str(verification_order_id))
+            except Exception:
+                logger.exception("Could not clean up Redis verification state for rolled-back order %s", verification_order_id)
+        raise
 
     if created:
         window = (

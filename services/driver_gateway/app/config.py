@@ -13,6 +13,9 @@ class DriverGatewayConfig(BaseModel):
     minio_endpoint: str = os.getenv("MINIO_ENDPOINT", "localhost:9000")
     minio_access_key: str = os.getenv("MINIO_ROOT_USER", "minioadmin")
     minio_secret_key: str = os.getenv("MINIO_ROOT_PASSWORD", "minioadmin")
+    minio_secure: bool = os.getenv("MINIO_SECURE", "false").lower() == "true"
+    minio_bucket: str = os.getenv("MINIO_BUCKET", "pod-photos")
+    core_api_url: str = os.getenv("CORE_API_URL", "")
     jwt_secret_key: str
     jwt_algorithm: str = os.getenv("JWT_ALGORITHM", "HS256")
 

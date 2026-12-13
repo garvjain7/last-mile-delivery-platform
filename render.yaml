@@ -20,6 +20,8 @@ services:
         sync: false
       - key: CONTROL_TOWER_WS_URL
         sync: false
+      - key: DRIVER_GATEWAY_URL
+        sync: false
 
   - type: worker
     name: routing-worker
@@ -64,6 +66,12 @@ services:
       - key: JWT_ALGORITHM
         value: HS256
       - key: MINIO_ENDPOINT
+        sync: false
+      - key: MINIO_SECURE
+        value: "true"
+      - key: MINIO_BUCKET
+        value: pod-photos
+      - key: CORE_API_URL
         sync: false
 
   - type: worker

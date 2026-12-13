@@ -395,3 +395,4 @@ body {
     padding: 16px;
   }
 }
+.delivery-otp{display:grid;grid-template-columns:1fr auto auto;align-items:center;gap:10px 14px;padding:15px;margin-top:14px;border:1px solid #cbd9fb;border-radius:12px;background:#f2f6ff}.delivery-otp strong{color:#173a83}.delivery-otp p{grid-column:1/-1;margin:0;color:#63748e;font-size:13px;line-height:1.5}.delivery-otp code{font:800 20px/1 ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:.2em;color:#143e9c}.delivery-otp .secondary-button{grid-column:3;grid-row:1}@media(max-width:520px){.delivery-otp{grid-template-columns:1fr auto}.delivery-otp p{grid-column:1/-1}.delivery-otp .secondary-button{grid-column:2;grid-row:1}}
