@@ -110,16 +110,17 @@ Verify installation:
 python -c "import fastapi, uvicorn, sqlalchemy, asyncpg, redis, httpx, minio, pydantic, honcho; print('ALL DEPENDENCIES LOADED!')"
 ```
 
-### Step 4: Run All Services Locally
+### Step 4: Run the Platform Locally
 
-Instead of opening 5 separate terminal windows, you can boot the entire platform with one command using the included `honcho` process manager. 
+From the repository root, start the unified local entry point:
 
-From the root of the repository, simply run:
-```bash
-honcho start -f Procfile.dev
+```powershell
+.\venv\Scripts\python.exe -m services.app
 ```
 
-This will spin up all 5 isolated microservices (`core_api`, `control_tower`, `driver_gateway`, `routing_worker`, and `simulator`) concurrently in the background and multiplex their logs into your current terminal. Press `Ctrl+C` to cleanly shut them all down.
+This starts four independently running processes from one command: Core API on port 8000, Control Tower on 8001, Driver Gateway on 8002, and the Routing Worker as a background process. The supervisor connects Core API to Control Tower and Driver Gateway through their local service URLs, preserves each service's own startup/shutdown lifecycle, and stops the other processes if one exits unexpectedly. Press `Ctrl+C` to shut the stack down.
+
+The simulator is an external black-box client, not part of the platform runtime. Its current `services/simulator` implementation is only a stub and is not started automatically; use the separately maintained E2E simulator only against an explicitly configured test environment.
 
 ---
 

@@ -1,6 +1,7 @@
 # NATIVE REDIS STREAM STRUCTURE
 # Unified async connection pool wrapper for redis.asyncio (supports Render Key-Value Valkey 8 & Redis 6/7)
 
+import json
 import os
 from typing import Optional
 import redis.asyncio as redis
@@ -20,7 +21,10 @@ async def get_redis_client() -> redis.Redis:
         _redis_client = redis.from_url(
             redis_url,
             decode_responses=True,
-            socket_timeout=5.0,
+            # Consumers use XREADGROUP with block=5000; the socket deadline
+            # must exceed that intentional idle wait or an empty stream looks
+            # like a Redis failure on every poll.
+            socket_timeout=15.0,
             socket_connect_timeout=5.0
         )
     return _redis_client
@@ -37,4 +41,14 @@ async def add_to_stream(stream_name: str, fields: dict) -> str:
     Publish an event to a Redis Stream, retaining approximately 50,000 entries.
     """
     client = await get_redis_client()
-    return await client.xadd(stream_name, fields, maxlen=50_000, approximate=True)
+    encoded = {}
+    for key, value in fields.items():
+        if value is None:
+            continue
+        if isinstance(value, (dict, list, tuple)):
+            encoded[key] = json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+        elif isinstance(value, bool):
+            encoded[key] = "true" if value else "false"
+        else:
+            encoded[key] = value
+    return await client.xadd(stream_name, encoded, maxlen=50_000, approximate=True)

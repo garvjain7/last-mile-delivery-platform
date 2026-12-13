@@ -1,18 +1,8 @@
-"""Unified single-process runtime for the last-mile delivery platform.
+"""One-command local process supervisor for the platform services.
 
-`services/app.py` is the gateway and process owner. It imports each service's
-`main.py`; each service `main.py` imports that service's routers.
-
-Gateway-owned routes:
-
-- `/` serves the home page.
-- `/health/live` and `/health/ready` report unified process health.
-
-Service-owned routes:
-
-- Core API keeps auth/login/register/session flows plus orders and staff routes.
-- Driver Gateway keeps driver ingestion routes.
-- Control Tower keeps live dashboard, rescue, and WebSocket routes.
+Each API and worker remains a separate operating-system process, preserving
+the service boundaries used by the deployed platform. The simulator is an
+external black-box client and is intentionally not part of this supervisor.
 """
 
 from __future__ import annotations
@@ -20,220 +10,194 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import signal
+import subprocess
 import sys
-from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Awaitable
+
+from dotenv import load_dotenv
+
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
-if str(ROOT_DIR) not in sys.path:
-    sys.path.append(str(ROOT_DIR))
+load_dotenv(ROOT_DIR / ".env")
 
-from fastapi import Cookie, Depends, FastAPI, Request
-from fastapi.responses import FileResponse
-from fastapi.staticfiles import StaticFiles
-from starlette.routing import Mount
-from sqlalchemy.ext.asyncio import AsyncSession
-
-from services.control_tower.app.consumers.telemetry_consumer import run_telemetry_consumer
-from services.control_tower.app.main import app as control_tower_app
-from services.core_api.app.main import app as core_api_app
-from services.core_api.app.database.connection import get_db_session
-from services.core_api.app.panels import PANEL_ROOT, serve_panel, serve_panel_asset
-from services.driver_gateway.app.main import app as driver_gateway_app
-from services.routing_worker.app.main import main as start_routing_worker
-from services.simulator.app.main import main as start_simulator
-
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger("unified-app")
+logger = logging.getLogger("platform-supervisor")
 
 
-async def _run_background_task(name: str, awaitable: Awaitable[None]) -> None:
+@dataclass(frozen=True)
+class ServiceProcess:
+    name: str
+    command: tuple[str, ...]
+    environment: dict[str, str]
+
+
+def _port(name: str, default: int) -> int:
+    raw_value = os.getenv(name, str(default))
     try:
-        await awaitable
-    except asyncio.CancelledError:
-        logger.info("Stopped %s background task.", name)
-        raise
-    except Exception:
-        logger.exception("%s background task failed.", name)
-        raise
+        value = int(raw_value)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a valid TCP port.") from exc
+    if not 1 <= value <= 65535:
+        raise ValueError(f"{name} must be between 1 and 65535.")
+    return value
 
 
-@asynccontextmanager
-async def lifespan(_: FastAPI):
-    background_tasks = {
-        "routing-worker": asyncio.create_task(
-            _run_background_task("routing-worker", start_routing_worker())
+def _service_processes() -> list[ServiceProcess]:
+    host = os.getenv("UNIFIED_HOST", "127.0.0.1").strip()
+    if not host:
+        raise ValueError("UNIFIED_HOST cannot be empty.")
+
+    core_port = _port("CORE_API_PORT", 8000)
+    control_tower_port = _port("CONTROL_TOWER_PORT", 8001)
+    gateway_port = _port("DRIVER_GATEWAY_PORT", 8002)
+    ports = (core_port, control_tower_port, gateway_port)
+    if len(set(ports)) != len(ports):
+        raise ValueError("CORE_API_PORT, CONTROL_TOWER_PORT, and DRIVER_GATEWAY_PORT must be distinct.")
+
+    public_origin = os.getenv("UNIFIED_PUBLIC_ORIGIN", f"http://localhost:{core_port}").rstrip("/")
+    core_internal_url = f"http://127.0.0.1:{core_port}"
+    control_tower_internal_url = f"http://127.0.0.1:{control_tower_port}"
+    gateway_internal_url = f"http://127.0.0.1:{gateway_port}"
+
+    core_environment = os.environ.copy()
+    core_environment.update({
+        "PUBLIC_BASE_URL": public_origin,
+        "CONTROL_TOWER_API_URL": control_tower_internal_url,
+        "CONTROL_TOWER_WS_URL": f"ws://127.0.0.1:{control_tower_port}/ws/fleet",
+        "DRIVER_GATEWAY_URL": gateway_internal_url,
+    })
+
+    control_tower_environment = os.environ.copy()
+    control_tower_environment["CONTROL_TOWER_ALLOWED_ORIGINS"] = ",".join(sorted({
+        public_origin,
+        f"http://localhost:{core_port}",
+        f"http://127.0.0.1:{core_port}",
+    }))
+
+    gateway_environment = os.environ.copy()
+    gateway_environment["CORE_API_URL"] = core_internal_url
+
+    python = sys.executable
+    return [
+        ServiceProcess(
+            "core-api",
+            (python, "-m", "uvicorn", "services.core_api.app.main:app", "--host", host, "--port", str(core_port)),
+            core_environment,
         ),
-        "control-tower-telemetry": asyncio.create_task(
-            _run_background_task("control-tower-telemetry", run_telemetry_consumer())
+        ServiceProcess(
+            "control-tower",
+            (python, "-m", "uvicorn", "services.control_tower.app.main:app", "--host", host, "--port", str(control_tower_port)),
+            control_tower_environment,
         ),
-        "simulator": asyncio.create_task(
-            _run_background_task("simulator", start_simulator())
+        ServiceProcess(
+            "driver-gateway",
+            (python, "-m", "uvicorn", "services.driver_gateway.app.main:app", "--host", host, "--port", str(gateway_port)),
+            gateway_environment,
         ),
-    }
-    app.state.background_tasks = background_tasks
+        ServiceProcess(
+            "routing-worker",
+            (python, "-m", "services.routing_worker.app.main"),
+            os.environ.copy(),
+        ),
+    ]
+
+
+async def _forward_output(name: str, stream: asyncio.StreamReader) -> None:
+    while line := await stream.readline():
+        message = line.decode("utf-8", errors="replace").rstrip()
+        if message:
+            print(f"[{name}] {message}", flush=True)
+
+
+def _request_stop(process: asyncio.subprocess.Process) -> None:
+    if process.returncode is not None:
+        return
     try:
-        yield
-    finally:
-        for task in background_tasks.values():
-            task.cancel()
-        await asyncio.gather(*background_tasks.values(), return_exceptions=True)
-
-
-app = FastAPI(
-    title="Last-Mile Delivery Platform",
-    version="1.0.0",
-    lifespan=lifespan,
-)
-
-FRONTEND_DIR = ROOT_DIR / "frontend" / "public"
-
-app.mount(
-    "/static/status/css",
-    StaticFiles(directory=FRONTEND_DIR / "status" / "css"),
-    name="status-css",
-)
-app.mount(
-    "/static/status/js",
-    StaticFiles(directory=FRONTEND_DIR / "status" / "js"),
-    name="status-js",
-)
-
-
-@app.get("/", include_in_schema=False)
-async def home():
-    """Serve the public home page from the unified gateway."""
-    return FileResponse(FRONTEND_DIR / "home" / "index.html")
-
-
-@app.get("/status", include_in_schema=False)
-async def status_page():
-    """Serve the platform status page; it does not poll services in the background."""
-    return FileResponse(FRONTEND_DIR / "status" / "index.html")
-
-
-def _task_status(task: asyncio.Task | None) -> tuple[str, str]:
-    if task is None:
-        return "inactive", "The process has not started this task."
-    if task.cancelled():
-        return "inactive", "The task was stopped."
-    if not task.done():
-        return "active", "The background task is running in this process."
-    error = task.exception()
-    if error is not None:
-        return "failed", f"The task exited with {type(error).__name__}."
-    return "inactive", "The task exited; it is not running."
-
-
-def _mounted_status(child_app: FastAPI) -> tuple[str, str]:
-    mount = next(
-        (route for route in app.routes if isinstance(route, Mount) and route.app is child_app),
-        None,
-    )
-    if mount is None:
-        return "inactive", "This service is not mounted in the running application."
-    return "active", f"Serving in this process at {mount.path or '/'}"
-
-
-async def _dependency_status(name: str) -> dict[str, str]:
-    try:
-        if name == "Postgres":
-            from sqlalchemy import text
-            from services.core_api.app.database.connection import engine
-
-            async with engine.connect() as connection:
-                await connection.execute(text("SELECT 1"))
+        if os.name == "nt":
+            process.send_signal(signal.CTRL_BREAK_EVENT)
         else:
-            from streaming.client import get_redis_client
+            process.send_signal(signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        pass
 
-            await (await get_redis_client()).ping()
-        return {"name": name, "status": "active", "detail": "Connection check succeeded."}
+
+async def _stop_processes(processes: dict[str, asyncio.subprocess.Process]) -> None:
+    for process in processes.values():
+        _request_stop(process)
+
+    pending = [process.wait() for process in processes.values() if process.returncode is None]
+    if not pending:
+        return
+
+    try:
+        await asyncio.wait_for(asyncio.gather(*pending), timeout=10)
+    except asyncio.TimeoutError:
+        for process in processes.values():
+            if process.returncode is None:
+                process.kill()
+        await asyncio.gather(*(
+            process.wait() for process in processes.values()
+        ), return_exceptions=True)
+
+
+async def run() -> int:
+    services = _service_processes()
+    processes: dict[str, asyncio.subprocess.Process] = {}
+    output_tasks: list[asyncio.Task] = []
+    wait_tasks: dict[asyncio.Task, str] = {}
+
+    logger.info("Starting four platform services as separate processes.")
+    try:
+        for service in services:
+            creation_options = {}
+            if os.name == "nt":
+                creation_options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+            process = await asyncio.create_subprocess_exec(
+                *service.command,
+                cwd=ROOT_DIR,
+                env=service.environment,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+                **creation_options,
+            )
+            processes[service.name] = process
+            assert process.stdout is not None
+            output_tasks.append(asyncio.create_task(_forward_output(service.name, process.stdout)))
+            wait_tasks[asyncio.create_task(process.wait())] = service.name
+            logger.info("Started %s (pid=%s).", service.name, process.pid)
+
+        done, _ = await asyncio.wait(wait_tasks, return_when=asyncio.FIRST_COMPLETED)
+        finished = min(done, key=lambda task: task.result() or 0)
+        service_name = wait_tasks[finished]
+        return_code = finished.result()
+        logger.error("%s exited unexpectedly with code %s; stopping the remaining services.", service_name, return_code)
+        return return_code or 1
+    except asyncio.CancelledError:
+        raise
     except Exception:
-        return {"name": name, "status": "inactive", "detail": "Connection check failed."}
+        logger.exception("Could not start or supervise the platform services.")
+        return 1
+    finally:
+        await _stop_processes(processes)
+        for task in wait_tasks:
+            if not task.done():
+                task.cancel()
+        for task in output_tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*wait_tasks, *output_tasks, return_exceptions=True)
+        logger.info("All platform services stopped.")
 
 
-@app.get("/status/data", include_in_schema=False)
-async def status_data():
-    """Return a point-in-time snapshot from live mounts, task states, and dependencies."""
-    tasks = getattr(app.state, "background_tasks", {})
-    services = []
-    for name, child_app in (
-        ("Core API", core_api_app),
-        ("Control Tower", control_tower_app),
-        ("Driver Gateway", driver_gateway_app),
-    ):
-        state, detail = _mounted_status(child_app)
-        services.append({"name": name, "status": state, "detail": detail})
-    for task_name, display_name in (
-        ("routing-worker", "Routing Worker"),
-        ("control-tower-telemetry", "Control Tower Telemetry"),
-        ("simulator", "Simulator"),
-    ):
-        state, detail = _task_status(tasks.get(task_name))
-        services.append({"name": display_name, "status": state, "detail": detail})
-    postgres, redis = await asyncio.gather(
-        _dependency_status("Postgres"),
-        _dependency_status("Redis"),
-    )
-    services.extend((postgres, redis))
-    return {"checked_at": datetime.now(timezone.utc).isoformat(), "services": services}
-
-
-@app.get("/health/live")
-async def health_live():
-    """Liveness probe for the unified process."""
-    return {"status": "live"}
-
-
-@app.get("/health")
-async def health():
-    """Lightweight liveness response; performs no dependency checks."""
-    return {"service": "platform-gateway", "status": "live"}
-
-
-@app.get("/health/ready")
-async def health_ready():
-    """Readiness probe for the unified process."""
-    return {"status": "ready"}
-
-
-# Mount service apps after gateway-owned routes. Core API stays mounted at `/`
-# so `/login`, `/auth/*`, `/orders/*`, `/staff/*`, and `/static/*` continue to
-# be handled by Core API and its routers.
-app.mount("/control-tower", control_tower_app)
-
-
-@app.get("/driver", include_in_schema=False)
-async def driver_panel(
-    request: Request,
-    access_token: str | None = Cookie(None),
-    db: AsyncSession = Depends(get_db_session),
-):
-    """Route the exact panel path before the Driver Gateway's `/driver/*` mount."""
-    return await serve_panel("driver", PANEL_ROOT / "driver" / "index.html", request, access_token, db)
-
-
-@app.get("/driver/assets/{asset_path:path}", include_in_schema=False)
-async def driver_panel_asset(
-    asset_path: str,
-    request: Request,
-    access_token: str | None = Cookie(None),
-    db: AsyncSession = Depends(get_db_session),
-):
-    return await serve_panel_asset("driver", asset_path, request, access_token, db)
-
-
-app.mount("/driver", driver_gateway_app)
-app.mount("/", core_api_app)
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s:%(name)s:%(message)s")
+    try:
+        exit_code = asyncio.run(run())
+    except KeyboardInterrupt:
+        exit_code = 0
+    raise SystemExit(exit_code)
 
 
 if __name__ == "__main__":
-    import uvicorn
-
-    uvicorn.run(
-        app,
-        host=os.getenv("HOST", "127.0.0.1"),
-        port=int(os.getenv("PORT", "8000")),
-    )
+    main()
