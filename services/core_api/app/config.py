@@ -20,6 +20,7 @@ class CoreAPIConfig(BaseModel):
 
     # --- Redis ---
     redis_url: str = os.getenv("REDIS_URL", "redis://localhost:6379")
+    driver_location_max_age_seconds: int = int(os.getenv("DRIVER_LOCATION_MAX_AGE_SECONDS", "60"))
 
     # --- Geocoding ---
     nominatim_url: str = os.getenv("NOMINATIM_URL", "http://localhost:8080")

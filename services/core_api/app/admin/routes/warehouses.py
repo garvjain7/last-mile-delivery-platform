@@ -53,7 +53,7 @@ def _wh_open_orders_subq():
     return (
         select(func.count()).where(
             Order.warehouse_id == Warehouse.id,
-            Order.status.in_([OrderStatus.pending, OrderStatus.assigned,
+            Order.status.in_([OrderStatus.sent, OrderStatus.pending, OrderStatus.assigned,
                                OrderStatus.out_for_delivery, OrderStatus.attempt_failed])
         ).correlate(Warehouse).scalar_subquery()
     )
@@ -234,6 +234,8 @@ class WarehouseDetailOut(BaseModel):
     staff_count: int
     open_orders: int
     active_routes: int
+    max_open_weight_kg: Optional[float]
+    max_open_volume_m3: Optional[float]
     created_at: datetime
     staff: List[WhStaffOut]
     orders_by_status: Dict[str, int]
@@ -283,7 +285,7 @@ async def get_warehouse(
 
     open_orders_count = sum(
         orders_by_status.get(s, 0)
-        for s in ("pending", "assigned", "out_for_delivery", "attempt_failed")
+        for s in ("sent", "pending", "assigned", "out_for_delivery", "attempt_failed")
     )
 
     active_routes_rows = (await db.execute(
@@ -314,6 +316,8 @@ async def get_warehouse(
         latitude=float(lat), longitude=float(lon), is_active=wh.is_active,
         staff_count=len(staff_rows), open_orders=open_orders_count,
         active_routes=len(active_route_list), created_at=wh.created_at,
+        max_open_weight_kg=float(wh.max_open_weight_kg) if wh.max_open_weight_kg is not None else None,
+        max_open_volume_m3=float(wh.max_open_volume_m3) if wh.max_open_volume_m3 is not None else None,
         staff=[
             WhStaffOut(
                 user_id=str(u.id), full_name=u.full_name,
@@ -396,6 +400,8 @@ class PatchWarehouseBody(BaseModel):
     address: Optional[str] = Field(None, max_length=300)
     latitude: Optional[float] = None
     longitude: Optional[float] = None
+    max_open_weight_kg: Optional[float] = Field(None, gt=0)
+    max_open_volume_m3: Optional[float] = Field(None, gt=0)
     code: Optional[str] = None  # Always rejected
 
     model_config = {"extra": "forbid"}
@@ -408,8 +414,15 @@ class PatchWarehouseBody(BaseModel):
         has_lon = self.longitude is not None
         if has_lat != has_lon:
             raise ValueError("latitude and longitude must be provided together.")
-        if self.name is None and self.address is None and self.latitude is None:
+        if self.name is None and self.address is None and self.latitude is None and not (
+            {"max_open_weight_kg", "max_open_volume_m3"} & self.model_fields_set
+        ):
             raise ValueError("At least one field required.")
+        capacity_fields = {"max_open_weight_kg", "max_open_volume_m3"} & self.model_fields_set
+        if capacity_fields and capacity_fields != {"max_open_weight_kg", "max_open_volume_m3"}:
+            raise ValueError("Both warehouse capacity limits must be set or cleared together.")
+        if capacity_fields and ((self.max_open_weight_kg is None) != (self.max_open_volume_m3 is None)):
+            raise ValueError("Both warehouse capacity limits must be positive, or both must be cleared.")
         return self
 
 
@@ -431,7 +444,7 @@ async def update_warehouse(
             Warehouse,
             text("ST_Y(location::geometry)").label("lat"),
             text("ST_X(location::geometry)").label("lon"),
-        ).where(Warehouse.id == wid)
+        ).where(Warehouse.id == wid).with_for_update()
     )).first()
     if row is None:
         raise _404()
@@ -462,6 +475,32 @@ async def update_warehouse(
         wh.location = f"SRID=4326;POINT({body.longitude} {body.latitude})"
         cur_lat, cur_lon = body.latitude, body.longitude
 
+    capacity_fields = {"max_open_weight_kg", "max_open_volume_m3"} & body.model_fields_set
+    if capacity_fields:
+        current_weight, current_volume = (await db.execute(
+            select(
+                func.coalesce(func.sum(Order.weight_kg), 0),
+                func.coalesce(func.sum(Order.volume_m3), 0),
+            ).where(
+                Order.warehouse_id == wid,
+                Order.status.in_([OrderStatus.sent, OrderStatus.pending, OrderStatus.assigned,
+                                  OrderStatus.out_for_delivery, OrderStatus.attempt_failed]),
+            )
+        )).one()
+        new_weight = body.max_open_weight_kg
+        new_volume = body.max_open_volume_m3
+        if new_weight is None and (current_weight > 0 or current_volume > 0):
+            raise _409("Capacity limits cannot be cleared while the warehouse has open orders.", "capacity_in_use")
+        if new_weight is not None and (current_weight > new_weight or current_volume > new_volume):
+            raise _409("New limits cannot be lower than the warehouse's current open-order load.", "capacity_below_current_load")
+        if wh.max_open_weight_kg != new_weight or wh.max_open_volume_m3 != new_volume:
+            before["max_open_weight_kg"] = float(wh.max_open_weight_kg) if wh.max_open_weight_kg is not None else None
+            before["max_open_volume_m3"] = float(wh.max_open_volume_m3) if wh.max_open_volume_m3 is not None else None
+            after["max_open_weight_kg"] = new_weight
+            after["max_open_volume_m3"] = new_volume
+            wh.max_open_weight_kg = new_weight
+            wh.max_open_volume_m3 = new_volume
+
     wh.updated_at = datetime.now(timezone.utc)
 
     # Skip audit and commit when nothing actually changed
@@ -470,7 +509,7 @@ async def update_warehouse(
         open_orders = (await db.execute(
             select(func.count()).where(
                 Order.warehouse_id == wid,
-                Order.status.in_([OrderStatus.pending, OrderStatus.assigned,
+                Order.status.in_([OrderStatus.sent, OrderStatus.pending, OrderStatus.assigned,
                                    OrderStatus.out_for_delivery, OrderStatus.attempt_failed])
             )
         )).scalar_one()
@@ -498,7 +537,7 @@ async def update_warehouse(
     open_orders = (await db.execute(
         select(func.count()).where(
             Order.warehouse_id == wid,
-            Order.status.in_([OrderStatus.pending, OrderStatus.assigned,
+            Order.status.in_([OrderStatus.sent, OrderStatus.pending, OrderStatus.assigned,
                                OrderStatus.out_for_delivery, OrderStatus.attempt_failed])
         )
     )).scalar_one()
@@ -539,7 +578,7 @@ async def _wh_build_item(wh: Warehouse, lat, lon, wid: _uuid.UUID, db) -> Wareho
     open_orders = (await db.execute(
         select(func.count()).where(
             Order.warehouse_id == wid,
-            Order.status.in_([OrderStatus.pending, OrderStatus.assigned,
+            Order.status.in_([OrderStatus.sent, OrderStatus.pending, OrderStatus.assigned,
                                OrderStatus.out_for_delivery, OrderStatus.attempt_failed])
         )
     )).scalar_one()
@@ -578,7 +617,7 @@ async def deactivate_warehouse(
     open_orders = (await db.execute(
         select(func.count()).where(
             Order.warehouse_id == wid,
-            Order.status.in_([OrderStatus.pending, OrderStatus.assigned,
+            Order.status.in_([OrderStatus.sent, OrderStatus.pending, OrderStatus.assigned,
                                OrderStatus.out_for_delivery, OrderStatus.attempt_failed])
         )
     )).scalar_one()

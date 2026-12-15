@@ -11,6 +11,7 @@ import asyncio
 import logging
 import os
 import signal
+import socket
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -23,6 +24,7 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 load_dotenv(ROOT_DIR / ".env")
 
 logger = logging.getLogger("platform-supervisor")
+PYTHON_WATCH_ROOTS = (ROOT_DIR / "services", ROOT_DIR / "db_models", ROOT_DIR / "streaming")
 
 
 @dataclass(frozen=True)
@@ -30,6 +32,10 @@ class ServiceProcess:
     name: str
     command: tuple[str, ...]
     environment: dict[str, str]
+
+
+class PortUnavailableError(RuntimeError):
+    """A local service cannot bind because another process owns its port."""
 
 
 def _port(name: str, default: int) -> int:
@@ -79,6 +85,8 @@ def _service_processes() -> list[ServiceProcess]:
     gateway_environment["CORE_API_URL"] = core_internal_url
 
     python = sys.executable
+    # Uvicorn's Windows reloader can interrupt a supervised process and trigger
+    # the intentional all-services shutdown when it restarts a worker.
     return [
         ServiceProcess(
             "core-api",
@@ -101,6 +109,33 @@ def _service_processes() -> list[ServiceProcess]:
             os.environ.copy(),
         ),
     ]
+
+
+def _ensure_service_ports_available(services: list[ServiceProcess]) -> None:
+    port_settings = {
+        "core-api": "CORE_API_PORT",
+        "control-tower": "CONTROL_TOWER_PORT",
+        "driver-gateway": "DRIVER_GATEWAY_PORT",
+    }
+    for service in services:
+        if "uvicorn" not in service.command:
+            continue
+        host = service.command[service.command.index("--host") + 1]
+        port = int(service.command[service.command.index("--port") + 1])
+        try:
+            family, socket_type, protocol, _, address = socket.getaddrinfo(
+                host, port, type=socket.SOCK_STREAM
+            )[0]
+            with socket.socket(family, socket_type, protocol) as probe:
+                if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                    probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                probe.bind(address)
+        except OSError as exc:
+            setting = port_settings[service.name]
+            raise PortUnavailableError(
+                f"Cannot start {service.name}: {host}:{port} is already in use. "
+                f"Stop the existing listener or choose a different {setting}."
+            ) from exc
 
 
 async def _forward_output(name: str, stream: asyncio.StreamReader) -> None:
@@ -141,14 +176,34 @@ async def _stop_processes(processes: dict[str, asyncio.subprocess.Process]) -> N
         ), return_exceptions=True)
 
 
-async def run() -> int:
+def _python_source_signature() -> tuple[tuple[str, int, int], ...]:
+    signature = []
+    for root in PYTHON_WATCH_ROOTS:
+        for path in root.rglob("*.py"):
+            if "__pycache__" in path.parts:
+                continue
+            stat = path.stat()
+            signature.append((str(path.relative_to(ROOT_DIR)), stat.st_mtime_ns, stat.st_size))
+    return tuple(sorted(signature))
+
+
+async def _wait_for_python_change(initial_signature: tuple[tuple[str, int, int], ...]) -> None:
+    while True:
+        await asyncio.sleep(0.75)
+        if _python_source_signature() != initial_signature:
+            return
+
+
+async def _run_once() -> tuple[int, bool]:
     services = _service_processes()
     processes: dict[str, asyncio.subprocess.Process] = {}
     output_tasks: list[asyncio.Task] = []
     wait_tasks: dict[asyncio.Task, str] = {}
+    watcher_task: asyncio.Task | None = None
 
     logger.info("Starting four platform services as separate processes.")
     try:
+        _ensure_service_ports_available(services)
         for service in services:
             creation_options = {}
             if os.name == "nt":
@@ -167,27 +222,55 @@ async def run() -> int:
             wait_tasks[asyncio.create_task(process.wait())] = service.name
             logger.info("Started %s (pid=%s).", service.name, process.pid)
 
-        done, _ = await asyncio.wait(wait_tasks, return_when=asyncio.FIRST_COMPLETED)
-        finished = min(done, key=lambda task: task.result() or 0)
+        watcher_task = asyncio.create_task(_wait_for_python_change(_python_source_signature()))
+        done, _ = await asyncio.wait(
+            {*wait_tasks, watcher_task},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        finished_services = done.intersection(wait_tasks)
+        if watcher_task in done and not finished_services:
+            logger.info("Python source changed; restarting all platform services.")
+            return 0, True
+        finished = min(finished_services, key=lambda task: task.result() or 0)
         service_name = wait_tasks[finished]
         return_code = finished.result()
         logger.error("%s exited unexpectedly with code %s; stopping the remaining services.", service_name, return_code)
-        return return_code or 1
+        return return_code or 1, False
     except asyncio.CancelledError:
         raise
+    except PortUnavailableError as exc:
+        logger.error("%s", exc)
+        return 1, False
     except Exception:
         logger.exception("Could not start or supervise the platform services.")
-        return 1
+        return 1, False
     finally:
+        if watcher_task is not None and not watcher_task.done():
+            watcher_task.cancel()
         await _stop_processes(processes)
         for task in wait_tasks:
             if not task.done():
                 task.cancel()
-        for task in output_tasks:
-            if not task.done():
-                task.cancel()
-        await asyncio.gather(*wait_tasks, *output_tasks, return_exceptions=True)
+        if output_tasks:
+            try:
+                await asyncio.wait_for(
+                    asyncio.gather(*output_tasks, return_exceptions=True),
+                    timeout=3,
+                )
+            except asyncio.TimeoutError:
+                for task in output_tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*output_tasks, return_exceptions=True)
+        await asyncio.gather(*wait_tasks, *((watcher_task,) if watcher_task else ()), return_exceptions=True)
         logger.info("All platform services stopped.")
+
+
+async def run() -> int:
+    while True:
+        exit_code, restart = await _run_once()
+        if not restart:
+            return exit_code
 
 
 def main() -> None:

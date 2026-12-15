@@ -93,7 +93,7 @@ async def send_order(
 
             warehouse = await select_warehouse(db, order)
             if warehouse is None:
-                raise _error(409, "NO_WAREHOUSE_AVAILABLE", "No active warehouse is available.")
+                raise _error(409, "NO_WAREHOUSE_AVAILABLE", "No active warehouse zone with configured capacity can accept this order.")
             before = {"weight_kg": float(order.weight_kg), "volume_m3": float(order.volume_m3)}
             updated = await db.scalar(
                 update(Order)

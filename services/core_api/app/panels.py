@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import uuid
+import hashlib
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 from urllib.parse import quote
 
 from fastapi import APIRouter, Cookie, Depends, Request
-from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from jose import JWTError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,7 +25,8 @@ from services.core_api.app.database.connection import get_db_session
 
 router = APIRouter()
 PANEL_ROOT = Path(__file__).resolve().parents[3] / "frontend" / "core-api"
-FLEET_MANAGER_HTML = (PANEL_ROOT / "fleet-manager" / "index.html").read_text(encoding="utf-8")
+_PANEL_SERVER_INSTANCE = uuid.uuid4().hex
+_DEV_RELOAD_ROLES = {"admin", "merchant", "driver", "dispatcher", "fleet_manager"}
 ADMIN_PAGE_FILES = {
     "overview": "index.html",
     "drivers": "drivers.html",
@@ -91,28 +93,43 @@ async def serve_panel(
     if not file.is_file():
         return Response(status_code=404, headers=ADMIN_SECURITY_HEADERS)
     headers = fleet_manager_security_headers() if role in {"fleet_manager", "dispatcher"} else ADMIN_SECURITY_HEADERS
+    if role in _DEV_RELOAD_ROLES and file.suffix.lower() == ".html" and config.env.lower() != "production":
+        html = file.read_text(encoding="utf-8")
+        panel_path = role.replace("_", "-")
+        html = html.replace(
+            "</body>",
+            f'<script src="/{panel_path}/assets/js/dev-reload.js" data-version-url="/dev/panel-version/{panel_path}" defer></script></body>',
+        )
+        return HTMLResponse(html, headers=headers)
     return FileResponse(file, headers=headers)
 
 
 async def serve_panel_asset(
     role: str,
     asset_path: str,
-    request: Request,
-    access_token: Optional[str],
-    db: AsyncSession,
 ) -> Response:
+    """Serve role UI assets independently from database-backed page authorization."""
     asset_root = (PANEL_ROOT / role.replace("_", "-")).resolve()
     shared_admin_asset = None
+    shared_dev_asset = None
     if role == "merchant" and asset_path in {"css/admin.css", "css/tokens.css"}:
         shared_admin_asset = (PANEL_ROOT / "admin" / asset_path).resolve()
-    if asset_path == "css/panel.css":
-        asset_root = (PANEL_ROOT / "shared").resolve()
-    asset_file = shared_admin_asset or (asset_root / asset_path).resolve()
+    if asset_path == "js/dev-reload.js":
+        shared_dev_asset = (PANEL_ROOT / "shared" / "js" / "panel-dev-reload.js").resolve()
+    asset_file = shared_admin_asset or shared_dev_asset or (asset_root / asset_path).resolve()
     try:
-        asset_file.relative_to((PANEL_ROOT / "admin").resolve() if shared_admin_asset else asset_root)
+        allowed_root = (
+            (PANEL_ROOT / "admin").resolve() if shared_admin_asset
+            else (PANEL_ROOT / "shared" / "js").resolve() if shared_dev_asset
+            else asset_root
+        )
+        asset_file.relative_to(allowed_root)
     except ValueError:
         return Response(status_code=404, headers=ADMIN_SECURITY_HEADERS)
-    return await serve_panel(role, asset_file, request, access_token, db)
+    if not asset_file.is_file():
+        return Response(status_code=404, headers=ADMIN_SECURITY_HEADERS)
+    headers = fleet_manager_security_headers() if role in {"fleet_manager", "dispatcher"} else ADMIN_SECURITY_HEADERS
+    return FileResponse(asset_file, headers=headers)
 
 
 async def serve_customer_panel(
@@ -206,11 +223,8 @@ async def customer_home_page(
 @router.get("/admin/assets/{asset_path:path}", include_in_schema=False)
 async def admin_panel_asset(
     asset_path: str,
-    request: Request,
-    access_token: Optional[str] = Cookie(None),
-    db: AsyncSession = Depends(get_db_session),
 ) -> Response:
-    return await serve_panel_asset("admin", asset_path, request, access_token, db)
+    return await serve_panel_asset("admin", asset_path)
 
 
 @router.get("/admin", include_in_schema=False)
@@ -235,9 +249,30 @@ async def admin_subpage(
     return await serve_panel("admin", PANEL_ROOT / "admin" / filename, request, access_token, db)
 
 
+@router.get("/dev/panel-version/{panel_role}", include_in_schema=False)
+async def panel_dev_version(panel_role: str) -> Response:
+    """Return a no-store fingerprint for local role-panel auto-reload."""
+    if config.env.lower() == "production":
+        return Response(status_code=404, headers=ADMIN_SECURITY_HEADERS)
+    normalized_role = panel_role.replace("-", "_")
+    if normalized_role not in _DEV_RELOAD_ROLES:
+        return Response(status_code=404, headers=ADMIN_SECURITY_HEADERS)
+    watched_roots = [PANEL_ROOT / panel_role, PANEL_ROOT / "shared"]
+    if normalized_role == "merchant":
+        watched_roots.extend((PANEL_ROOT / "admin" / "css", PANEL_ROOT / "shared" / "js" / "merchant"))
+    fingerprint = hashlib.sha256(_PANEL_SERVER_INSTANCE.encode())
+    for root in watched_roots:
+        for path in sorted(root.rglob("*")):
+            if not path.is_file() or "__pycache__" in path.parts:
+                continue
+            stat = path.stat()
+            fingerprint.update(f"{path.relative_to(PANEL_ROOT)}:{stat.st_mtime_ns}:{stat.st_size}".encode())
+    return JSONResponse({"version": fingerprint.hexdigest()}, headers=ADMIN_SECURITY_HEADERS)
+
+
 @router.get("/merchant/assets/{asset_path:path}", include_in_schema=False)
-async def merchant_panel_asset(asset_path: str, request: Request, access_token: Optional[str] = Cookie(None), db: AsyncSession = Depends(get_db_session)) -> Response:
-    return await serve_panel_asset("merchant", asset_path, request, access_token, db)
+async def merchant_panel_asset(asset_path: str) -> Response:
+    return await serve_panel_asset("merchant", asset_path)
 
 
 @router.get("/merchant", include_in_schema=False)
@@ -295,8 +330,8 @@ async def dispatcher_panel(
 
 
 @router.get("/dispatcher/assets/{asset_path:path}", include_in_schema=False)
-async def dispatcher_panel_asset(asset_path: str, request: Request, access_token: Optional[str] = Cookie(None), db: AsyncSession = Depends(get_db_session)) -> Response:
-    return await serve_panel_asset("dispatcher", asset_path, request, access_token, db)
+async def dispatcher_panel_asset(asset_path: str) -> Response:
+    return await serve_panel_asset("dispatcher", asset_path)
 
 
 @router.get("/fleet-manager", include_in_schema=False)
@@ -306,15 +341,12 @@ async def fleet_manager_panel(
     db: AsyncSession = Depends(get_db_session),
 ) -> Response:
     file = PANEL_ROOT / "fleet-manager" / "index.html"
-    response = await serve_panel("fleet_manager", file, request, access_token, db)
-    if not isinstance(response, FileResponse):
-        return response
-    return HTMLResponse(FLEET_MANAGER_HTML, headers=fleet_manager_security_headers())
+    return await serve_panel("fleet_manager", file, request, access_token, db)
 
 
 @router.get("/fleet-manager/assets/{asset_path:path}", include_in_schema=False)
-async def fleet_manager_panel_asset(asset_path: str, request: Request, access_token: Optional[str] = Cookie(None), db: AsyncSession = Depends(get_db_session)) -> Response:
-    return await serve_panel_asset("fleet_manager", asset_path, request, access_token, db)
+async def fleet_manager_panel_asset(asset_path: str) -> Response:
+    return await serve_panel_asset("fleet_manager", asset_path)
 
 
 @router.get("/driver", include_in_schema=False)
@@ -327,5 +359,5 @@ async def driver_panel(
 
 
 @router.get("/driver/assets/{asset_path:path}", include_in_schema=False)
-async def driver_panel_asset(asset_path: str, request: Request, access_token: Optional[str] = Cookie(None), db: AsyncSession = Depends(get_db_session)) -> Response:
-    return await serve_panel_asset("driver", asset_path, request, access_token, db)
+async def driver_panel_asset(asset_path: str) -> Response:
+    return await serve_panel_asset("driver", asset_path)

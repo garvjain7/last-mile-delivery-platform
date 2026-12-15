@@ -199,8 +199,7 @@ async def register_vehicle(
     return _vehicle(vehicle)
 
 
-@router.get("/dashboard")
-async def dashboard(driver: User = Depends(require_driver), db: AsyncSession = Depends(get_db_session)):
+async def _build_dashboard_snapshot(driver: User, db: AsyncSession) -> dict:
     profile = await db.scalar(select(Driver).options(joinedload(Driver.vehicle)).where(Driver.user_id == driver.id))
     active = await db.scalars(_route_query().where(
         Route.driver_id == driver.id,
@@ -232,6 +231,15 @@ async def dashboard(driver: User = Depends(require_driver), db: AsyncSession = D
                   "failed_deliveries": int(failed_stops or 0)},
         "refreshed_at": datetime.now(timezone.utc).isoformat(),
     }
+
+
+@router.get("/dashboard")
+async def dashboard(driver: User = Depends(require_driver), db: AsyncSession = Depends(get_db_session)):
+    try:
+        return await _build_dashboard_snapshot(driver, db)
+    except Exception:
+        logger.exception("Driver dashboard query failed for user_id=%s", driver.id)
+        raise
 
 
 @router.post("/availability")

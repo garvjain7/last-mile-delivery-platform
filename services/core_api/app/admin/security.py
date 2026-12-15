@@ -46,6 +46,7 @@ ADMIN_SECURITY_HEADERS: dict[str, str] = {
 def fleet_manager_security_headers() -> dict[str, str]:
     """Allow the shared map assets and same-origin WebSocket proxy used by Fleet Manager."""
     headers = dict(ADMIN_SECURITY_HEADERS)
+    headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     parsed = urlsplit(config.public_base_url)
     ws_scheme = "wss" if parsed.scheme == "https" else "ws"
     control_origin = f"{ws_scheme}://{parsed.netloc}" if parsed.netloc else ""

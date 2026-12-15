@@ -4,6 +4,7 @@
 import re
 from typing import List, Optional
 
+from email_validator import EmailNotValidError, validate_email
 from pydantic import BaseModel, EmailStr, field_validator
 
 
@@ -77,8 +78,22 @@ class LoginRequest(BaseModel):
     """Login by email or phone + password. Exactly one identifier required."""
 
     password: str
-    email: Optional[EmailStr] = None
+    email: Optional[str] = None
     phone: Optional[str] = None
+
+    @field_validator("email")
+    @classmethod
+    def valid_login_email(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return value
+        try:
+            return validate_email(
+                value,
+                check_deliverability=False,
+                test_environment=True,
+            ).normalized
+        except EmailNotValidError as exc:
+            raise ValueError(str(exc)) from exc
 
 
 # ---------------------------------------------------------------------------

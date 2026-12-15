@@ -22,7 +22,7 @@ from geoalchemy2 import Geometry
 from jose import JWTError
 from pydantic import BaseModel, Field, model_validator
 from redis.exceptions import RedisError
-from sqlalchemy import cast, func, select
+from sqlalchemy import cast, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -226,7 +226,9 @@ async def get_operations_snapshot(
     """Return a privacy-minimized durable snapshot for the single-region fleet."""
     actor_roles = {user_role.role.value for user_role in _actor.roles}
     warehouse_scope: Optional[set[uuid.UUID]] = None
-    if "admin" not in actor_roles:
+    # Fleet managers are accountable for cross-warehouse capacity and fleet
+    # health. Dispatchers stay scoped to the warehouses they are assigned to.
+    if not actor_roles.intersection({"admin", "fleet_manager"}):
         assigned_ids = (await db.scalars(
             select(WarehouseStaff.warehouse_id).where(WarehouseStaff.user_id == _actor.id)
         )).all()
@@ -377,6 +379,7 @@ async def get_operations_snapshot(
         "capabilities": {
             "can_optimize_routes": bool(actor_roles.intersection({"dispatcher", "admin"})),
             "can_request_rescue": bool(actor_roles.intersection(_RESCUE_ROLES)),
+            "can_receive_orders": bool(actor_roles.intersection(_ALLOWED_ROLES)),
         },
         "warehouses": [{
             "warehouse_id": str(warehouse.id), "code": warehouse.code,
@@ -390,6 +393,63 @@ async def get_operations_snapshot(
         "order_counts": order_counts, "delivered_today": int(delivered_today or 0),
         "business_timezone": config.app_timezone,
     }
+
+
+@router.post("/warehouse/orders/{order_id}/receive", dependencies=[Depends(csrf_check)])
+async def receive_warehouse_order(
+    order_id: uuid.UUID,
+    actor: User = Depends(require_operations_user),
+    db: AsyncSession = Depends(get_db_session),
+) -> dict:
+    """Record warehouse intake so a sent parcel becomes eligible for dispatch."""
+    role_names = {user_role.role.value for user_role in actor.roles}
+    actor_id = actor.id
+    if db.in_transaction():
+        await db.rollback()
+
+    async with db.begin():
+        order = await db.scalar(select(Order).where(Order.id == order_id).with_for_update())
+        if order is None:
+            raise HTTPException(status_code=404, detail="Order not found.")
+        if order.warehouse_id is None:
+            raise HTTPException(status_code=409, detail="Order has no assigned warehouse.")
+
+        if "admin" not in role_names:
+            assigned = await db.scalar(select(WarehouseStaff.user_id).where(
+                WarehouseStaff.user_id == actor_id,
+                WarehouseStaff.warehouse_id == order.warehouse_id,
+            ))
+            if assigned is None:
+                raise HTTPException(status_code=403, detail="This account is not assigned to the order's warehouse.")
+
+        if order.status == OrderStatus.pending:
+            return {"order_id": str(order.id), "warehouse_id": str(order.warehouse_id),
+                    "status": order.status.value, "already_received": True}
+        if order.status != OrderStatus.sent:
+            raise HTTPException(status_code=409, detail={
+                "code": "INVALID_ORDER_STATE",
+                "detail": "Only parcels sent by the merchant can be received at the warehouse.",
+                "status": order.status.value,
+            })
+
+        updated_id = await db.scalar(
+            update(Order)
+            .where(Order.id == order.id, Order.status == OrderStatus.sent)
+            .values(status=OrderStatus.pending, updated_at=func.now())
+            .returning(Order.id)
+        )
+        if updated_id is None:
+            raise HTTPException(status_code=409, detail="Order state changed before warehouse intake.")
+        db.add(OrderEvent(
+            order_id=order.id,
+            from_status=OrderStatus.sent,
+            to_status=OrderStatus.pending,
+            actor_user_id=actor_id,
+        ))
+        await db.flush()
+
+    return {"order_id": str(order_id), "warehouse_id": str(order.warehouse_id),
+            "status": OrderStatus.pending.value, "already_received": False}
 
 
 @router.post("/dispatch/optimize", status_code=status.HTTP_202_ACCEPTED, dependencies=[Depends(csrf_check)])

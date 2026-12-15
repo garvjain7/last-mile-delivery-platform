@@ -49,8 +49,8 @@ async def _publish_dispatch_result(redis_client, result: dict) -> None:
 
 async def _handle_message(redis_client, message_id: str, fields: dict[str, str]) -> None:
     if fields.get("event_type") != "dispatch.optimize_requested":
-        # Order-created and merchant-handoff events remain durable inputs for
-        # Core API's read model; routing currently runs only on explicit batches.
+        # Lifecycle events are not route commands. A dispatcher submits a
+        # validated batch only after warehouse receipt makes its orders pending.
         await redis_client.xack(STREAM_NAME, CONSUMER_GROUP, message_id)
         return
 

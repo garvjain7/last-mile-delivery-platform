@@ -8,20 +8,24 @@
 from __future__ import annotations
 
 import logging
+import json
 import re
 from datetime import datetime, timezone
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel
+from redis.exceptions import RedisError
 from slowapi import Limiter
 from slowapi.util import get_remote_address
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from db_models.models import Merchant, Order, OrderEvent, OrderStatus
+from db_models.models import Merchant, Order, OrderEvent, OrderStatus, Route, RouteStatus, RouteStop, StopStatus
+from services.core_api.app.config import config
 from services.core_api.app.database.connection import get_db_session
+from streaming.client import get_redis_client
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +48,18 @@ class TrackingDetail(BaseModel):
     value: str
 
 
+class DriverLocation(BaseModel):
+    latitude: float
+    longitude: float
+
+
+class LiveTracking(BaseModel):
+    eta_at: datetime
+    driver_location: Optional[DriverLocation] = None
+    location_updated_at: Optional[datetime] = None
+    location_status: str
+
+
 class TrackingResponse(BaseModel):
     code: str
     status: str
@@ -51,6 +67,7 @@ class TrackingResponse(BaseModel):
     eta_text: str
     steps: List[TrackingStep]
     details: List[TrackingDetail]
+    live_tracking: Optional[LiveTracking] = None
 
 
 # ---------------------------------------------------------------------------
@@ -199,6 +216,70 @@ def _safe_area(delivery_address: str) -> str:
 _TRACKING_CODE_REGEX = re.compile(r"^[A-Z]{10}$")
 
 
+async def _live_tracking_for_order(db: AsyncSession, order: Order) -> LiveTracking | None:
+    """Combine the active route's planned arrival with a fresh Redis GPS fix."""
+    if order.status != OrderStatus.out_for_delivery:
+        return None
+
+    row = (await db.execute(
+        select(RouteStop, Route)
+        .join(Route, Route.id == RouteStop.route_id)
+        .where(
+            RouteStop.order_id == order.id,
+            RouteStop.status == StopStatus.pending,
+            Route.status == RouteStatus.in_progress,
+        )
+        .order_by(RouteStop.sequence.desc(), RouteStop.id)
+        .limit(1)
+    )).first()
+    if row is None:
+        return None
+
+    stop, route = row
+    try:
+        redis = await get_redis_client()
+        driver_state = await redis.hgetall(f"fleet:driver:active:{route.driver_id}")
+        route_state = await redis.hgetall(f"fleet:route:{route.id}")
+    except (RedisError, TimeoutError):
+        logger.warning("Live Redis location unavailable for tracking order %s", order.id, exc_info=True)
+        return LiveTracking(eta_at=stop.planned_arrival_at, location_status="unavailable")
+
+    eta_at = stop.planned_arrival_at
+    try:
+        route_stops = json.loads(route_state.get("stops", "[]"))
+        route_stop = next((item for item in route_stops if str(item.get("order_id")) == str(order.id)), None)
+        if route_stop and route_stop.get("eta"):
+            eta_at = datetime.fromisoformat(str(route_stop["eta"]).replace("Z", "+00:00"))
+            if eta_at.tzinfo is None:
+                eta_at = eta_at.replace(tzinfo=timezone.utc)
+    except (json.JSONDecodeError, TypeError, ValueError, AttributeError):
+        logger.warning("Invalid route ETA state for tracking order %s", order.id)
+
+    last_ping_text = driver_state.get("last_ping")
+    latitude, longitude = driver_state.get("lat"), driver_state.get("lng")
+    if not last_ping_text or latitude is None or longitude is None:
+        return LiveTracking(eta_at=eta_at, location_status="unavailable")
+    try:
+        last_ping = datetime.fromisoformat(last_ping_text.replace("Z", "+00:00"))
+        if last_ping.tzinfo is None:
+            last_ping = last_ping.replace(tzinfo=timezone.utc)
+        lat_value, lon_value = float(latitude), float(longitude)
+    except (TypeError, ValueError):
+        logger.warning("Invalid Redis location for tracking order %s", order.id)
+        return LiveTracking(eta_at=eta_at, location_status="unavailable")
+
+    age_seconds = (datetime.now(timezone.utc) - last_ping.astimezone(timezone.utc)).total_seconds()
+    if age_seconds < 0 or age_seconds > config.driver_location_max_age_seconds:
+        return LiveTracking(eta_at=eta_at, location_updated_at=last_ping,
+                            location_status="stale")
+    return LiveTracking(
+        eta_at=eta_at,
+        driver_location=DriverLocation(latitude=lat_value, longitude=lon_value),
+        location_updated_at=last_ping,
+        location_status="live",
+    )
+
+
 # ---------------------------------------------------------------------------
 # Route
 # ---------------------------------------------------------------------------
@@ -213,6 +294,7 @@ _TRACKING_CODE_REGEX = re.compile(r"^[A-Z]{10}$")
 async def track_parcel(
     request: Request,
     code: str,
+    response: Response,
     db: AsyncSession = Depends(get_db_session),
 ) -> TrackingResponse:
     """
@@ -222,6 +304,7 @@ async def track_parcel(
     Returns 404 for any unknown or invalid code (no enumeration differences).
     Rate-limited to 30 requests/minute per IP.
     """
+    response.headers["Cache-Control"] = "no-store"
     code = code.strip().upper()
     if not _TRACKING_CODE_REGEX.match(code):
         raise HTTPException(
@@ -295,4 +378,5 @@ async def track_parcel(
         eta_text=_ETA_TEXT[order.status],
         steps=steps,
         details=details,
+        live_tracking=await _live_tracking_for_order(db, order),
     )
